@@ -386,6 +386,33 @@ function GameView({
   const enemy = room.players.find((player) => player.id !== currentPlayer?.id);
   const ownUnits = room.units.filter((unit) => unit.ownerId === currentPlayer?.id);
   const enemyUnits = room.units.filter((unit) => unit.ownerId === enemy?.id);
+  const turnLabel =
+    room.status === "finished"
+      ? "OPERASI SELESAI"
+      : !currentPlayer
+        ? "SESI PEMAIN TIDAK COCOK"
+        : isMyTurn
+          ? "GILIRANMU"
+          : `GILIRAN ${activePlayer?.name ?? "LAWAN"}`;
+  const turnHint =
+    room.status === "finished"
+      ? "Operasi sudah berakhir."
+      : !currentPlayer
+        ? "Sesi browser ini tidak cocok dengan pemain di room. Kembali ke command center."
+        : !isMyTurn
+          ? `Tunggu ${activePlayer?.name ?? "lawan"} menyelesaikan gilirannya.`
+          : selectedUnit
+            ? selectedUnit.ap > 0
+              ? "Pilih petak berbingkai hijau untuk bergerak atau unit lawan berbingkai merah untuk menyerang."
+              : `${selectedUnit.name} kehabisan AP. Pilih unit lain atau akhiri giliran.`
+            : "Klik salah satu unitmu untuk memilih dan memberi perintah.";
+  const selectionHint = !isMyTurn
+    ? "PERINTAH TERSEDIA SAAT GILIRANMU"
+    : selectedUnit
+      ? selectedUnit.ap > 0
+        ? "PILIH PETAK HIJAU / TARGET MERAH"
+        : "UNIT INI KEHABISAN AP"
+      : "KLIK UNITMU UNTUK MEMILIH";
 
   return (
     <main className="game-shell">
@@ -417,14 +444,29 @@ function GameView({
               <div className="round-card"><span>ROUND</span><strong>{String(room.round).padStart(2, "0")}</strong><small>OF 12</small></div>
             </div>
             <div className={`turn-banner ${isMyTurn ? "your-turn" : ""}`}>
-              <div className="turn-indicator"><span className="live-dot" /> {room.status === "finished" ? "OPERATION COMPLETE" : isMyTurn ? "YOUR TURN" : `${activePlayer?.name ?? "OPPONENT"}'S TURN`}</div>
-              <div className="turn-tip">{room.status === "finished" ? "The battlefield is secure." : isMyTurn ? "Select a unit, then choose its move or target." : "Waiting for the opposing commander..."}</div>
+              <div className="turn-indicator"><span className="live-dot" /> {turnLabel}</div>
+              <div className="turn-tip">{turnHint}</div>
             </div>
+            <details className="gameplay-guide" open>
+              <summary>
+                <span className="guide-mark">?</span>
+                <strong>PANDUAN CEPAT</strong>
+                <span className="guide-summary">Cara memilih, bergerak, dan menyerang</span>
+                <span className="guide-toggle">⌄</span>
+              </summary>
+              <div className="guide-steps">
+                <div><b>01</b><p><strong>Pilih unitmu</strong><span>Klik token pasukanmu di peta. Setiap unit punya 2 AP per giliran.</span></p></div>
+                <div><b>02</b><p><strong>Bergerak</strong><span>Klik petak kosong berbingkai hijau dalam jarak maks. 3 petak. Biaya: 1 AP.</span></p></div>
+                <div><b>03</b><p><strong>Menyerang</strong><span>Klik unit lawan berbingkai merah dalam jarak maks. 2 petak. Cover mengurangi damage.</span></p></div>
+                <div><b>04</b><p><strong>Kuasai & bertahan</strong><span>Dekati ◇ lalu tekan CAPTURE. GUARD mengurangi serangan berikutnya.</span></p></div>
+                <div className="guide-economy"><b>₡</b><p><strong>Ekonomi & giliran</strong><span>RECRUIT: 6 budget. END TURN: +3 budget, lalu +2 budget dan +1 skor per sektor milikmu.</span></p></div>
+              </div>
+            </details>
             <div className="board-frame">
               <div className="axis axis-top">{Array.from({ length: BOARD_SIZE }, (_, x) => <span key={x}>{String.fromCharCode(65 + x)}</span>)}</div>
               <div className="board-row">
                 <div className="axis axis-left">{Array.from({ length: BOARD_SIZE }, (_, y) => <span key={y}>{String(y + 1).padStart(2, "0")}</span>)}</div>
-                <div className="battle-board" role="grid" aria-label="8 by 8 tactical battlefield">
+                <div className={`battle-board ${isMyTurn ? "" : "board-inactive"}`} role="grid" aria-label="8 by 8 tactical battlefield">
                   {Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, index) => {
                     const x = index % BOARD_SIZE;
                     const y = Math.floor(index / BOARD_SIZE);
@@ -439,6 +481,19 @@ function GameView({
                     const selected = unit?.id === selectedUnitId;
                     const owner = room.players.find((player) => player.id === unit?.ownerId);
                     const siteOwner = room.players.find((player) => player.id === site?.ownerId);
+                    const cellTitle = unit
+                      ? unit.ownerId === playerId
+                        ? `${unit.name}: ${unit.hp}/3 HP, ${unit.ap}/2 AP. Klik untuk memilih.`
+                        : canAttack
+                          ? `Serang ${unit.name} · 1 AP`
+                          : `Unit lawan ${unit.name}`
+                      : canMove
+                        ? "Gerak ke petak ini · 1 AP"
+                        : site
+                          ? "Sektor strategis · dekati lalu tekan CAPTURE"
+                          : isCover
+                            ? "Cover mengurangi damage serangan yang diterima"
+                            : "";
                     return (
                       <button
                         key={`${x}-${y}`}
@@ -452,6 +507,7 @@ function GameView({
                         ].filter(Boolean).join(" ")}
                         role="gridcell"
                         aria-label={`Petak ${String.fromCharCode(65 + x)}${y + 1}${unit ? `, ${unit.name}` : ""}${site ? ", objective" : ""}${isCover ? ", cover" : ""}`}
+                        title={cellTitle}
                         onClick={() => onCellClick(x, y)}
                       >
                         {isCover && <span className="cover-mark">▧</span>}
@@ -469,10 +525,10 @@ function GameView({
                 </div>
               </div>
               <div className="map-legend">
-                <span><i className="legend-unit blue" /> YOUR SQUAD</span>
-                <span><i className="legend-unit red" /> ENEMY</span>
-                <span><i className="legend-cover">▧</i> COVER · −1 DMG</span>
-                <span><i className="legend-site">◇</i> SECTOR · +2 BUDGET / TURN</span>
+                <span><i className={`legend-unit ${playerColor(currentPlayer)}`} /> PASUKANMU</span>
+                <span><i className={`legend-unit ${playerColor(enemy)}`} /> LAWAN</span>
+                <span><i className="legend-cover">▧</i> COVER · −1 DAMAGE</span>
+                <span><i className="legend-site">◇</i> SEKTOR · BONUS BUDGET</span>
               </div>
             </div>
             <div className="action-bar">
@@ -482,7 +538,7 @@ function GameView({
                     <span className={`unit-avatar ${playerColor(currentPlayer)}`}>{selectedUnit.name[0]}</span>
                     <div><strong>{selectedUnit.name}</strong><span>{selectedUnit.hp}/3 HP · {selectedUnit.ap}/2 AP</span></div>
                   </>
-                ) : <span className="selection-hint">SELECT A UNIT TO ISSUE ORDERS</span>}
+                ) : <span className="selection-hint">{selectionHint}</span>}
               </div>
               <div className="action-buttons">
                 <button className="action-button" disabled={!isMyTurn || busy || !captureTarget || !selectedUnit?.ap} onClick={() => selectedUnit && captureTarget && onAction({ type: "capture", unitId: selectedUnit.id, objectiveId: captureTarget.id })}>

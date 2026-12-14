@@ -135,12 +135,28 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .turn-indicator { display: flex; align-items: center; gap: 8px; color: #b7c0b5; font-size: 9px; font-weight: 800; letter-spacing: .8px; }
 .turn-banner:not(.your-turn) .live-dot { background: var(--orange); box-shadow: 0 0 8px rgb(230 155 90 / 50%); }
 .turn-tip { color: #818b82; font-size: 9px; }
+.gameplay-guide { margin-top: 9px; border: 1px solid #303a33; background: #111714; }
+.gameplay-guide summary { min-height: 37px; padding: 0 11px; display: flex; align-items: center; gap: 8px; color: #aab4aa; cursor: pointer; list-style: none; }
+.gameplay-guide summary::-webkit-details-marker { display: none; }
+.guide-mark { width: 16px; height: 16px; display: grid; place-items: center; border: 1px solid #657748; border-radius: 50%; color: var(--acid); font-size: 10px; }
+.gameplay-guide summary strong { color: var(--acid); font-size: 8px; letter-spacing: .85px; }
+.guide-summary { color: #78837a; font-size: 8px; }
+.guide-toggle { margin-left: auto; color: #899489; font-size: 14px; transition: transform .18s ease; }
+.gameplay-guide[open] .guide-toggle { transform: rotate(180deg); }
+.guide-steps { padding: 0 10px 10px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.guide-steps > div { min-height: 49px; padding: 8px; display: flex; gap: 8px; border: 1px solid #27312b; background: #151c18; }
+.guide-steps > div > b { color: #a8c761; font-family: var(--font-geist-mono), monospace; font-size: 9px; }
+.guide-steps p { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.guide-steps p strong { color: #d7dfd4; font-size: 8px; }
+.guide-steps p span { color: #859087; font-size: 8px; line-height: 1.4; }
+.guide-steps .guide-economy { grid-column: 1 / -1; }
 .board-frame { width: min(100%, 735px); margin: 15px auto 0; padding: 0 10px 12px; border: 1px solid #303a33; background: #101512; }
 .axis { color: #768177; font-family: var(--font-geist-mono), monospace; font-size: 8px; }
 .axis-top { height: 23px; padding-left: 23px; display: grid; grid-template-columns: repeat(8, 1fr); align-items: center; text-align: center; }
 .board-row { display: flex; }
 .axis-left { width: 23px; display: grid; grid-template-rows: repeat(8, 1fr); align-items: center; text-align: center; }
 .battle-board { flex: 1; display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1 / 1; border: 1px solid #334038; }
+.board-inactive .board-cell { cursor: not-allowed; }
 .board-cell { position: relative; min-width: 0; padding: 0; display: grid; place-items: center; border: 0; border-right: 1px solid rgb(69 83 69 / 25%); border-bottom: 1px solid rgb(69 83 69 / 25%); cursor: crosshair; }
 .cell-even { background: #1d2821; }
 .cell-odd { background: #202c24; }
@@ -272,8 +288,12 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   .battle-layout { grid-template-columns: 1fr; padding-top: 19px; }
   .battle-heading h1 { max-width: 75vw; overflow: hidden; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
   .round-card { width: 66px; height: 48px; }
-  .turn-banner { min-height: 43px; gap: 10px; }
-  .turn-tip { max-width: 47%; text-align: right; line-height: 1.35; }
+  .turn-banner { min-height: 43px; padding: 8px 10px; align-items: flex-start; flex-direction: column; gap: 5px; }
+  .turn-tip { max-width: 100%; text-align: left; line-height: 1.35; }
+  .gameplay-guide summary { min-height: 40px; }
+  .guide-summary { font-size: 7px; }
+  .guide-steps { grid-template-columns: 1fr; }
+  .guide-steps .guide-economy { grid-column: auto; }
   .board-frame { padding: 0 6px 9px; }
   .axis-top { height: 18px; padding-left: 19px; }
   .axis-left { width: 19px; }
