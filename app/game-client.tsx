@@ -3,11 +3,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { GameRoom, Player, Unit } from "@/lib/game";
+import {
+  HEX_RADIUS,
+  getAttackRange,
+  getMovementRange,
+  hexDistance,
+  isCoverHex,
+  type UnitRole,
+} from "@/lib/game-rules";
 
 type RoomPreview = Pick<GameRoom, "id" | "name" | "status" | "players" | "round" | "updatedAt">;
-
-const BOARD_SIZE = 8;
-const coverTiles = new Set(["3,1", "4,1", "3,3", "4,4", "3,6", "4,6"]);
 
 async function readResponse<T>(response: Response): Promise<T> {
   const body: unknown = await response.json();
@@ -35,6 +40,7 @@ export default function GameClient() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [showGuide, setShowGuide] = useState(false);
 
   const currentPlayer = room?.players.find((player) => player.id === playerId);
   const activePlayer = room?.players.find((player) => player.id === room.currentTurnPlayerId);
@@ -46,7 +52,7 @@ export default function GameClient() {
     return room.objectives.find(
       (site) =>
         site.ownerId !== playerId &&
-        Math.abs(site.x - selectedUnit.x) + Math.abs(site.y - selectedUnit.y) <= 1,
+        hexDistance(site, selectedUnit) <= 1,
     ) ?? null;
   }, [playerId, room, selectedUnit]);
 
@@ -187,9 +193,9 @@ export default function GameClient() {
     }
   }
 
-  function handleCellClick(x: number, y: number) {
+  function handleCellClick(q: number, r: number) {
     if (!room || !isMyTurn || busy) return;
-    const occupant = room.units.find((unit) => unit.x === x && unit.y === y);
+    const occupant = room.units.find((unit) => unit.q === q && unit.r === r);
     if (!selectedUnit) {
       if (occupant?.ownerId === playerId) setSelectedUnitId(occupant.id);
       return;
@@ -200,10 +206,15 @@ export default function GameClient() {
     }
     if (selectedUnit.ap < 1) return;
     if (occupant) {
-      void sendAction({ type: "attack", unitId: selectedUnit.id, targetId: occupant.id });
+      if (hexDistance(selectedUnit, occupant) <= getAttackRange(selectedUnit.role)) {
+        void sendAction({ type: "attack", unitId: selectedUnit.id, targetId: occupant.id });
+      }
       return;
     }
-    void sendAction({ type: "move", unitId: selectedUnit.id, x, y });
+    if (room.bases.some((base) => base.q === q && base.r === r)) return;
+    if (hexDistance(selectedUnit, { q, r }) <= getMovementRange(selectedUnit.role)) {
+      void sendAction({ type: "move", unitId: selectedUnit.id, q, r });
+    }
   }
 
   function leaveRoom() {
@@ -215,27 +226,32 @@ export default function GameClient() {
 
   if (room) {
     return (
-      <GameView
-        room={room}
-        playerId={playerId}
-        currentPlayer={currentPlayer}
-        activePlayer={activePlayer}
-        selectedUnit={selectedUnit}
-        selectedUnitId={selectedUnitId}
-        isMyTurn={Boolean(isMyTurn)}
-        ownedSites={ownedSites}
-        captureTarget={captureTarget}
-        busy={busy}
-        error={error}
-        onCellClick={handleCellClick}
-        onAction={sendAction}
-        onLeave={leaveRoom}
-      />
+      <>
+        <GameView
+          room={room}
+          playerId={playerId}
+          currentPlayer={currentPlayer}
+          activePlayer={activePlayer}
+          selectedUnit={selectedUnit}
+          selectedUnitId={selectedUnitId}
+          isMyTurn={Boolean(isMyTurn)}
+          ownedSites={ownedSites}
+          captureTarget={captureTarget}
+          busy={busy}
+          error={error}
+          onCellClick={handleCellClick}
+          onAction={sendAction}
+          onLeave={leaveRoom}
+          onOpenGuide={() => setShowGuide(true)}
+        />
+        {showGuide && <GameGuideModal onClose={() => setShowGuide(false)} />}
+      </>
     );
   }
 
   return (
-    <main className="lobby-shell">
+    <>
+      <main className="lobby-shell">
       <header className="topbar">
         <Link className="brand" href="/">
           <span className="brand-mark">W</span>
@@ -246,6 +262,7 @@ export default function GameClient() {
           <span>GLOBAL OPERATIONS</span>
           <span className="topbar-divider" />
           <span className="mono">BUILD 01.08</span>
+          <button className="guide-trigger" onClick={() => setShowGuide(true)}>PANDUAN</button>
         </div>
       </header>
 
@@ -257,7 +274,7 @@ export default function GameClient() {
         </div>
         <div className="hero-stats">
           <div><strong>02</strong><span>COMMANDERS</span></div>
-          <div><strong>08×08</strong><span>BATTLE GRID</span></div>
+          <div><strong>61</strong><span>HEX TILES</span></div>
           <div><strong>LIVE</strong><span>ROOM SYNC</span></div>
         </div>
       </section>
@@ -348,7 +365,9 @@ export default function GameClient() {
         <span>WARROOM / TACTICAL COMMAND SYSTEM</span>
         <span>PLAN · ADAPT · DOMINATE</span>
       </footer>
-    </main>
+      </main>
+      {showGuide && <GameGuideModal onClose={() => setShowGuide(false)} />}
+    </>
   );
 }
 
@@ -367,6 +386,7 @@ function GameView({
   onCellClick,
   onAction,
   onLeave,
+  onOpenGuide,
 }: {
   room: GameRoom;
   playerId: string;
@@ -379,9 +399,10 @@ function GameView({
   captureTarget: GameRoom["objectives"][number] | null;
   busy: boolean;
   error: string;
-  onCellClick: (x: number, y: number) => void;
+  onCellClick: (q: number, r: number) => void;
   onAction: (action: Record<string, string | number>) => void;
   onLeave: () => void;
+  onOpenGuide: () => void;
 }) {
   const enemy = room.players.find((player) => player.id !== currentPlayer?.id);
   const ownUnits = room.units.filter((unit) => unit.ownerId === currentPlayer?.id);
@@ -403,7 +424,7 @@ function GameView({
           ? `Tunggu ${activePlayer?.name ?? "lawan"} menyelesaikan gilirannya.`
           : selectedUnit
             ? selectedUnit.ap > 0
-              ? "Pilih petak berbingkai hijau untuk bergerak atau unit lawan berbingkai merah untuk menyerang."
+                ? `Hijau: gerak maks. ${getMovementRange(selectedUnit.role)} hex. Merah: serang maks. ${getAttackRange(selectedUnit.role)} hex.`
               : `${selectedUnit.name} kehabisan AP. Pilih unit lain atau akhiri giliran.`
             : "Klik salah satu unitmu untuk memilih dan memberi perintah.";
   const selectionHint = !isMyTurn
@@ -421,7 +442,10 @@ function GameView({
           <span className="brand-mark">W</span><span>WAR<span className="brand-light">ROOM</span></span>
         </button>
         <div className="game-room-title"><span className="live-dot" /> {room.name}<span className="mono">#{room.id}</span></div>
-        <button className="exit-button" onClick={onLeave}>← COMMAND CENTER</button>
+        <div className="game-header-actions">
+          <button className="guide-trigger" onClick={onOpenGuide}>PANDUAN</button>
+          <button className="exit-button" onClick={onLeave}>← COMMAND CENTER</button>
+        </div>
       </header>
 
       {room.status === "waiting" ? (
@@ -456,79 +480,100 @@ function GameView({
               </summary>
               <div className="guide-steps">
                 <div><b>01</b><p><strong>Pilih unitmu</strong><span>Klik token pasukanmu di peta. Setiap unit punya 2 AP per giliran.</span></p></div>
-                <div><b>02</b><p><strong>Bergerak</strong><span>Klik petak kosong berbingkai hijau dalam jarak maks. 3 petak. Biaya: 1 AP.</span></p></div>
-                <div><b>03</b><p><strong>Menyerang</strong><span>Klik unit lawan berbingkai merah dalam jarak maks. 2 petak. Cover mengurangi damage.</span></p></div>
-                <div><b>04</b><p><strong>Kuasai & bertahan</strong><span>Dekati ◇ lalu tekan CAPTURE. GUARD mengurangi serangan berikutnya.</span></p></div>
-                <div className="guide-economy"><b>₡</b><p><strong>Ekonomi & giliran</strong><span>RECRUIT: 6 budget. END TURN: +3 budget, lalu +2 budget dan +1 skor per sektor milikmu.</span></p></div>
+                <div><b>02</b><p><strong>Bergerak</strong><span>Klik hex kosong berbingkai hijau. Jarak gerak tergantung role; biaya: 1 AP.</span></p></div>
+                <div><b>03</b><p><strong>Menyerang</strong><span>Klik unit lawan berbingkai merah. Ranger punya jarak 3; cover mengurangi damage.</span></p></div>
+                <div><b>04</b><p><strong>Kuasai & bertahan</strong><span>Dekati ◇ lalu tekan CAPTURE. GUARD Sentinel memberi perlindungan lebih kuat.</span></p></div>
+                <div className="guide-economy"><b>HQ</b><p><strong>Base & ekonomi</strong><span>Base ditandai ⌂. RECRUIT: 6 budget, muncul di sekitar base. END TURN memberi income dan skor sektor.</span></p></div>
               </div>
             </details>
-            <div className="board-frame">
-              <div className="axis axis-top">{Array.from({ length: BOARD_SIZE }, (_, x) => <span key={x}>{String.fromCharCode(65 + x)}</span>)}</div>
-              <div className="board-row">
-                <div className="axis axis-left">{Array.from({ length: BOARD_SIZE }, (_, y) => <span key={y}>{String(y + 1).padStart(2, "0")}</span>)}</div>
-                <div className={`battle-board ${isMyTurn ? "" : "board-inactive"}`} role="grid" aria-label="8 by 8 tactical battlefield">
-                  {Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, index) => {
-                    const x = index % BOARD_SIZE;
-                    const y = Math.floor(index / BOARD_SIZE);
-                    const unit = room.units.find((item) => item.x === x && item.y === y);
-                    const site = room.objectives.find((item) => item.x === x && item.y === y);
-                    const isCover = coverTiles.has(`${x},${y}`);
-                    const canMove = selectedUnit && selectedUnit.ap > 0 && !unit &&
-                      Math.abs(selectedUnit.x - x) + Math.abs(selectedUnit.y - y) <= 3 &&
-                      Math.abs(selectedUnit.x - x) + Math.abs(selectedUnit.y - y) > 0;
-                    const canAttack = selectedUnit && selectedUnit.ap > 0 && unit && unit.ownerId !== currentPlayer?.id &&
-                      Math.abs(selectedUnit.x - x) + Math.abs(selectedUnit.y - y) <= 2;
-                    const selected = unit?.id === selectedUnitId;
-                    const owner = room.players.find((player) => player.id === unit?.ownerId);
-                    const siteOwner = room.players.find((player) => player.id === site?.ownerId);
-                    const cellTitle = unit
-                      ? unit.ownerId === playerId
-                        ? `${unit.name}: ${unit.hp}/3 HP, ${unit.ap}/2 AP. Klik untuk memilih.`
-                        : canAttack
-                          ? `Serang ${unit.name} · 1 AP`
-                          : `Unit lawan ${unit.name}`
+            <div className="board-frame hex-board-frame">
+              <div className={`hex-grid ${isMyTurn ? "" : "board-inactive"}`} role="grid" aria-label="Hexagonal battlefield">
+                {room.tiles.map((tile) => {
+                  const unit = room.units.find((item) => item.q === tile.q && item.r === tile.r);
+                  const site = room.objectives.find((item) => item.q === tile.q && item.r === tile.r);
+                  const base = room.bases.find((item) => item.q === tile.q && item.r === tile.r);
+                  const isCover = tile.terrain === "cover" || isCoverHex(tile.q, tile.r);
+                  const distance = selectedUnit ? hexDistance(selectedUnit, tile) : 0;
+                  const canMove = Boolean(
+                    selectedUnit &&
+                    selectedUnit.ap > 0 &&
+                    !unit &&
+                    !base &&
+                    distance > 0 &&
+                    distance <= getMovementRange(selectedUnit.role),
+                  );
+                  const canAttack = Boolean(
+                    selectedUnit &&
+                    selectedUnit.ap > 0 &&
+                    unit &&
+                    unit.ownerId !== playerId &&
+                    distance > 0 &&
+                    distance <= getAttackRange(selectedUnit.role),
+                  );
+                  const selected = unit?.id === selectedUnitId;
+                  const owner = room.players.find((player) => player.id === unit?.ownerId);
+                  const siteOwner = room.players.find((player) => player.id === site?.ownerId);
+                  const baseOwner = room.players.find((player) => player.id === base?.ownerId);
+                  const xFactor = Math.sqrt(3) * (tile.q + tile.r / 2);
+                  const yFactor = 1.5 * tile.r;
+                  const hexWidthSpan = 2 * Math.sqrt(3) * HEX_RADIUS + Math.sqrt(3);
+                  const hexHeightSpan = 3 * HEX_RADIUS + 2;
+                  const cellTitle = unit
+                    ? unit.ownerId === playerId
+                      ? `${unit.name} / ${unit.role}: ${unit.hp} HP, ${unit.ap} AP. Klik untuk memilih.`
+                      : canAttack
+                        ? `Serang ${unit.name} · ${getAttackRange(selectedUnit?.role ?? "vanguard")} hex`
+                        : `Lawan: ${unit.name}`
+                    : base
+                      ? `Base ${baseOwner?.name ?? "lawan"} · area rekrutmen`
                       : canMove
-                        ? "Gerak ke petak ini · 1 AP"
+                        ? `Gerak ${distance} hex · 1 AP`
                         : site
                           ? "Sektor strategis · dekati lalu tekan CAPTURE"
                           : isCover
-                            ? "Cover mengurangi damage serangan yang diterima"
+                            ? "Cover · mengurangi damage masuk 1"
                             : "";
-                    return (
-                      <button
-                        key={`${x}-${y}`}
-                        className={[
-                          "board-cell",
-                          (x + y) % 2 === 0 ? "cell-even" : "cell-odd",
-                          isCover ? "cell-cover" : "",
-                          selected ? "cell-selected" : "",
-                          canMove ? "cell-move-range" : "",
-                          canAttack ? "cell-attack-range" : "",
-                        ].filter(Boolean).join(" ")}
-                        role="gridcell"
-                        aria-label={`Petak ${String.fromCharCode(65 + x)}${y + 1}${unit ? `, ${unit.name}` : ""}${site ? ", objective" : ""}${isCover ? ", cover" : ""}`}
-                        title={cellTitle}
-                        onClick={() => onCellClick(x, y)}
-                      >
-                        {isCover && <span className="cover-mark">▧</span>}
-                        {site && <span className={`site-marker ${siteOwner ? `owned-${playerColor(siteOwner)}` : ""}`}>◇</span>}
-                        {unit && (
-                          <span className={`unit-token ${playerColor(owner)} ${selected ? "selected" : ""}`}>
-                            <span className="unit-initial">{unit.name === "Recruit" ? "+" : unit.name[0]}</span>
-                            <span className="unit-health">{unit.hp}</span>
-                          </span>
-                        )}
-                        {site && <span className="site-label">S{site.id.split("-")[1]}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
+                  return (
+                    <button
+                      key={`${tile.q},${tile.r}`}
+                      className={[
+                        "hex-cell",
+                        tile.terrain === "cover" ? "terrain-cover" : "",
+                        selected ? "cell-selected" : "",
+                        canMove ? "cell-move-range" : "",
+                        canAttack ? "cell-attack-range" : "",
+                        base ? `tile-base ${baseOwner ? playerColor(baseOwner) : "neutral"}` : "",
+                      ].filter(Boolean).join(" ")}
+                      style={{
+                        left: `${((xFactor + hexWidthSpan / 2) / hexWidthSpan) * 100}%`,
+                        top: `${((yFactor + hexHeightSpan / 2) / hexHeightSpan) * 100}%`,
+                      }}
+                      role="gridcell"
+                      aria-label={`Hex q${tile.q} r${tile.r}${unit ? `, ${unit.name}` : ""}${site ? ", sektor" : ""}${base ? ", base" : ""}${isCover ? ", cover" : ""}`}
+                      title={cellTitle}
+                      onClick={() => onCellClick(tile.q, tile.r)}
+                    >
+                      {isCover && <span className="cover-mark">▧</span>}
+                      {base && <span className="base-marker">⌂</span>}
+                      {base && <span className="base-label">BASE</span>}
+                      {site && <span className={`site-marker ${siteOwner ? `owned-${playerColor(siteOwner)}` : ""}`}>◇</span>}
+                      {site && <span className="site-label">S{site.id.split("-")[1]}</span>}
+                      {unit && (
+                        <span className={`unit-token ${playerColor(owner)} ${selected ? "selected" : ""} role-${unit.role}`}>
+                          <span className="unit-initial">{unit.role[0].toUpperCase()}</span>
+                          <span className="unit-health">{unit.hp}</span>
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
               <div className="map-legend">
                 <span><i className={`legend-unit ${playerColor(currentPlayer)}`} /> PASUKANMU</span>
                 <span><i className={`legend-unit ${playerColor(enemy)}`} /> LAWAN</span>
+                <span><i className="legend-base">⌂</i> BASE</span>
                 <span><i className="legend-cover">▧</i> COVER · −1 DAMAGE</span>
-                <span><i className="legend-site">◇</i> SEKTOR · BONUS BUDGET</span>
+                <span><i className="legend-site">◇</i> SEKTOR</span>
               </div>
             </div>
             <div className="action-bar">
@@ -536,7 +581,7 @@ function GameView({
                 {selectedUnit ? (
                   <>
                     <span className={`unit-avatar ${playerColor(currentPlayer)}`}>{selectedUnit.name[0]}</span>
-                    <div><strong>{selectedUnit.name}</strong><span>{selectedUnit.hp}/3 HP · {selectedUnit.ap}/2 AP</span></div>
+                    <div><strong>{selectedUnit.name} · {selectedUnit.role.toUpperCase()}</strong><span>{selectedUnit.hp}/{selectedUnit.role === "sentinel" ? 4 : 3} HP · {selectedUnit.ap}/2 AP</span></div>
                   </>
                 ) : <span className="selection-hint">{selectionHint}</span>}
               </div>
@@ -601,5 +646,63 @@ function GameView({
         </div>
       )}
     </main>
+  );
+}
+
+function GameGuideModal({ onClose }: { onClose: () => void }) {
+  const roles: Array<{ role: UnitRole; title: string; stats: string; skill: string }> = [
+    { role: "vanguard", title: "Vanguard", stats: "3 HP · gerak 3 · serang 2", skill: "+1 damage saat menyerang dari hex bersebelahan." },
+    { role: "ranger", title: "Ranger", stats: "3 HP · gerak 3 · serang 3", skill: "Jangkauan serang terjauh; efektif menjaga sektor dari jarak aman." },
+    { role: "sentinel", title: "Sentinel", stats: "4 HP · gerak 2 · serang 2", skill: "GUARD mengurangi 2 damage serangan berikutnya, bukan 1." },
+  ];
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="guide-modal-backdrop">
+      <section className="guide-modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+        <header className="guide-modal-header">
+          <div><span className="eyebrow">WARROOM FIELD MANUAL</span><h2 id="guide-modal-title">Panduan <em>Operasi</em></h2></div>
+          <button className="guide-modal-close" onClick={onClose} aria-label="Tutup panduan">×</button>
+        </header>
+        <div className="guide-modal-content">
+          <section className="guide-modal-section">
+            <h3>Tujuan & kemenangan</h3>
+            <p>Kuasai sektor dan kumpulkan <strong>10 skor</strong>, atau habisi seluruh unit lawan. Jika mencapai akhir ronde 12, skor tertinggi menang; budget menjadi pemecah seri.</p>
+          </section>
+          <section className="guide-modal-section">
+            <h3>Unit & keahlian</h3>
+            <div className="role-cards">
+              {roles.map(({ role, title, stats, skill }) => (
+                <article className={`role-card role-card-${role}`} key={role}>
+                  <div className="role-card-heading"><span>{title}</span><b>{role.toUpperCase()}</b></div>
+                  <small>{stats}</small>
+                  <p>{skill}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+          <section className="guide-modal-section">
+            <h3>Hex, perintah & AP</h3>
+            <p>Peta radius 4 berisi 61 hex. Jarak mengikuti langkah hex terpendek. Pilih unitmu, lalu gunakan petak hijau untuk bergerak atau target merah untuk menyerang. Setiap unit mendapat <strong>2 AP</strong> per giliran; gerak, serang, CAPTURE, dan GUARD masing-masing memakai 1 AP.</p>
+          </section>
+          <section className="guide-modal-section guide-modal-grid">
+            <div><h3>Cover & pertahanan</h3><p>Cover mengurangi 1 damage. GUARD mengurangi damage masuk berikutnya (Sentinel: 2), lalu perlindungan habis.</p></div>
+            <div><h3>Sektor & ekonomi</h3><p>Berada di hex samping ◇ untuk CAPTURE. Setiap akhir giliran, tiap sektor milikmu memberi +1 skor dan +2 budget; semua pemain mendapat +3 budget dasar.</p></div>
+          </section>
+          <section className="guide-modal-section">
+            <h3>Base & rekrutmen</h3>
+            <p>Base ⌂ adalah titik deploy dan hex-nya tidak bisa ditempati unit. RECRUIT memakai 6 budget, menempatkan Vanguard di hex kosong sekitar base, dan unit baru siap beraksi pada giliran berikutnya. Maksimum 6 unit per pemain. Join room dari lobby untuk bermain online bersama pemain lain.</p>
+          </section>
+        </div>
+        <footer className="guide-modal-footer"><span>PLAN · ADAPT · DOMINATE</span><button className="primary-button" onClick={onClose}>MENGERTI <span>→</span></button></footer>
+      </section>
+    </div>
   );
 }

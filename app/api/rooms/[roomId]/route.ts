@@ -13,12 +13,12 @@ function parseRoomAction(value: unknown, playerId: string): RoomAction | null {
     case "move":
       return (
         typeof action.unitId === "string" &&
-        typeof action.x === "number" &&
-        typeof action.y === "number" &&
-        Number.isInteger(action.x) &&
-        Number.isInteger(action.y)
+        typeof action.q === "number" &&
+        typeof action.r === "number" &&
+        Number.isInteger(action.q) &&
+        Number.isInteger(action.r)
       )
-        ? { type: "move", playerId, unitId: action.unitId, x: action.x, y: action.y }
+        ? { type: "move", playerId, unitId: action.unitId, q: action.q, r: action.r }
         : null;
     case "attack":
       return typeof action.unitId === "string" && typeof action.targetId === "string"

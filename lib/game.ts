@@ -1,4 +1,14 @@
 import { randomUUID } from "node:crypto";
+import {
+  getAttackRange,
+  getMovementRange,
+  hexDistance,
+  isCoverHex,
+  isHexCoordinate,
+  type UnitRole,
+} from "@/lib/game-rules";
+
+export type { UnitRole } from "@/lib/game-rules";
 
 export type Player = {
   id: string;
@@ -12,8 +22,9 @@ export type Unit = {
   id: string;
   ownerId: string;
   name: string;
-  x: number;
-  y: number;
+  role: UnitRole;
+  q: number;
+  r: number;
   hp: number;
   ap: number;
   guarded: boolean;
@@ -21,18 +32,33 @@ export type Unit = {
 
 export type Objective = {
   id: string;
-  x: number;
-  y: number;
+  q: number;
+  r: number;
   ownerId: string | null;
 };
 
+export type HexTile = {
+  q: number;
+  r: number;
+  terrain: "plain" | "cover";
+};
+
+export type Base = {
+  ownerId: string | null;
+  q: number;
+  r: number;
+};
+
 export type GameRoom = {
+  schemaVersion: 2;
   id: string;
   name: string;
   status: "waiting" | "playing" | "finished";
   players: Player[];
   units: Unit[];
   objectives: Objective[];
+  tiles: HexTile[];
+  bases: Base[];
   currentTurnPlayerId: string | null;
   round: number;
   winnerId: string | null;
@@ -43,36 +69,54 @@ export type GameRoom = {
 
 export type RoomAction =
   | { type: "join"; playerId: string; playerName: string }
-  | { type: "move"; playerId: string; unitId: string; x: number; y: number }
+  | { type: "move"; playerId: string; unitId: string; q: number; r: number }
   | { type: "attack"; playerId: string; unitId: string; targetId: string }
   | { type: "capture"; playerId: string; unitId: string; objectiveId: string }
   | { type: "guard"; playerId: string; unitId: string }
   | { type: "recruit"; playerId: string }
   | { type: "end_turn"; playerId: string };
 
-const BOARD_SIZE = 8;
 const MAX_ROUNDS = 12;
 const SCORE_TO_WIN = 10;
-const objectivesAt = [
-  [2, 2],
-  [5, 2],
-  [2, 5],
-  [5, 5],
+export const objectivesAt = [
+  [-1, -2],
+  [1, -2],
+  [-1, 2],
+  [1, 2],
 ] as const;
-const coverAt = new Set(["3,1", "4,1", "3,3", "4,4", "3,6", "4,6"]);
-
 function createUnits(player: Player): Unit[] {
-  const x = player.side === 0 ? 0 : BOARD_SIZE - 1;
-  return [1, 3, 5].map((y, index) => ({
+  const q = player.side === 0 ? -3 : 3;
+  const startingUnits: Array<{ name: string; role: UnitRole; hp: number }> = [
+    { name: "Vanguard", role: "vanguard", hp: 3 },
+    { name: "Ranger", role: "ranger", hp: 3 },
+    { name: "Sentinel", role: "sentinel", hp: 4 },
+  ];
+  return [-1, 0, 1].map((r, index) => ({
     id: randomUUID(),
     ownerId: player.id,
-    name: ["Vanguard", "Ranger", "Sentinel"][index],
-    x,
-    y,
-    hp: 3,
+    name: startingUnits[index].name,
+    role: startingUnits[index].role,
+    q,
+    r,
+    hp: startingUnits[index].hp,
     ap: 2,
     guarded: false,
   }));
+}
+
+export function createHexTiles(): HexTile[] {
+  const tiles: HexTile[] = [];
+  for (let q = -4; q <= 4; q += 1) {
+    for (let r = -4; r <= 4; r += 1) {
+      if (!isHexCoordinate(q, r)) continue;
+      tiles.push({
+        q,
+        r,
+        terrain: isCoverHex(q, r) ? "cover" : "plain",
+      });
+    }
+  }
+  return tiles;
 }
 
 function addLog(room: GameRoom, message: string) {
@@ -100,10 +144,6 @@ function getUnit(room: GameRoom, playerId: string, unitId: string) {
   }
   if (unit.ap < 1) throw new Error("AP unit ini sudah habis.");
   return unit;
-}
-
-function distance(a: { x: number; y: number }, b: { x: number; y: number }) {
-  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
 function finishIfNeeded(room: GameRoom) {
@@ -145,17 +185,20 @@ export function createRoom(name: string, playerId: string, playerName: string): 
   };
   const now = new Date().toISOString();
   return {
+    schemaVersion: 2,
     id: randomUUID().slice(0, 8).toUpperCase(),
     name,
     status: "waiting",
     players: [player],
     units: createUnits(player),
-    objectives: objectivesAt.map(([x, y], index) => ({
+    objectives: objectivesAt.map(([q, r], index) => ({
       id: `sector-${index + 1}`,
-      x,
-      y,
+      q,
+      r,
       ownerId: null,
     })),
+    tiles: createHexTiles(),
+    bases: [{ ownerId: player.id, q: -4, r: 0 }, { ownerId: null, q: 4, r: 0 }],
     currentTurnPlayerId: null,
     round: 1,
     winnerId: null,
@@ -180,6 +223,9 @@ export function applyRoomAction(room: GameRoom, action: RoomAction) {
       budget: 8,
       score: 0,
     };
+    const enemyBase = room.bases.find((base) => base.ownerId === null);
+    if (enemyBase) enemyBase.ownerId = player.id;
+    else room.bases.push({ ownerId: player.id, q: 4, r: 0 });
     room.players.push(player);
     room.units.push(...createUnits(player));
     room.currentTurnPlayerId = room.players[0].id;
@@ -193,33 +239,39 @@ export function applyRoomAction(room: GameRoom, action: RoomAction) {
   if (action.type === "move") {
     const unit = getUnit(room, player.id, action.unitId);
     if (
-      !Number.isInteger(action.x) ||
-      !Number.isInteger(action.y) ||
-      action.x < 0 ||
-      action.y < 0 ||
-      action.x >= BOARD_SIZE ||
-      action.y >= BOARD_SIZE
+      !Number.isInteger(action.q) ||
+      !Number.isInteger(action.r) ||
+      !isHexCoordinate(action.q, action.r)
     ) {
       throw new Error("Petak tujuan tidak valid.");
     }
-    if (room.units.some((other) => other.x === action.x && other.y === action.y)) {
+    if (room.bases.some((base) => base.q === action.q && base.r === action.r)) {
+      throw new Error("Unit tidak bisa menempati hex base.");
+    }
+    if (room.units.some((other) => other.q === action.q && other.r === action.r)) {
       throw new Error("Petak tersebut sudah ditempati unit.");
     }
-    const steps = distance(unit, action);
-    if (steps < 1 || steps > 3) throw new Error("Jarak gerak maksimal adalah 3 petak.");
-    unit.x = action.x;
-    unit.y = action.y;
+    const steps = hexDistance(unit, { q: action.q, r: action.r });
+    const movementRange = getMovementRange(unit.role);
+    if (steps < 1 || steps > movementRange) {
+      throw new Error(`Jarak gerak maksimal ${movementRange} hex.`);
+    }
+    unit.q = action.q;
+    unit.r = action.r;
     unit.ap -= 1;
-    addLog(room, `${unit.name} bergerak ke sektor ${action.x + 1}-${action.y + 1}.`);
+    addLog(room, `${unit.name} bergerak ${steps} hex.`);
   } else if (action.type === "attack") {
     const unit = getUnit(room, player.id, action.unitId);
     const target = room.units.find((item) => item.id === action.targetId);
     if (!target || target.ownerId === player.id) throw new Error("Target serangan tidak valid.");
-    if (distance(unit, target) < 1 || distance(unit, target) > 2) {
+    const attackDistance = hexDistance(unit, target);
+    if (attackDistance < 1 || attackDistance > getAttackRange(unit.role)) {
       throw new Error("Target berada di luar jarak serang.");
     }
-    const targetInCover = coverAt.has(`${target.x},${target.y}`);
-    const damage = Math.max(1, 2 - Number(targetInCover) - Number(target.guarded));
+    const targetInCover = isCoverHex(target.q, target.r);
+    const roleBonus = unit.role === "vanguard" && attackDistance === 1 ? 1 : 0;
+    const guardBonus = target.guarded ? (target.role === "sentinel" ? 2 : 1) : 0;
+    const damage = Math.max(1, 2 + roleBonus - Number(targetInCover) - guardBonus);
     target.hp -= damage;
     unit.ap -= 1;
     target.guarded = false;
@@ -232,7 +284,7 @@ export function applyRoomAction(room: GameRoom, action: RoomAction) {
   } else if (action.type === "capture") {
     const unit = getUnit(room, player.id, action.unitId);
     const objective = room.objectives.find((item) => item.id === action.objectiveId);
-    if (!objective || distance(unit, objective) > 1) {
+    if (!objective || hexDistance(unit, objective) > 1) {
       throw new Error("Unit harus berada di samping objective untuk menguasainya.");
     }
     if (objective.ownerId === player.id) throw new Error("Objective ini sudah kamu kuasai.");
@@ -249,18 +301,32 @@ export function applyRoomAction(room: GameRoom, action: RoomAction) {
     if (room.units.filter((unit) => unit.ownerId === player.id).length >= 6) {
       throw new Error("Batas unit tercapai.");
     }
-    const x = player.side === 0 ? 0 : BOARD_SIZE - 1;
-    const spawn = [0, 2, 4, 6].find(
-      (y) => !room.units.some((unit) => unit.x === x && unit.y === y),
+    const base = room.bases.find((item) => item.ownerId === player.id);
+    if (!base) throw new Error("Base pemain tidak ditemukan.");
+    const inward = player.side === 0 ? 1 : -1;
+    const spawnCoordinates = [
+      { q: base.q + inward, r: base.r },
+      { q: base.q + inward, r: base.r - 1 },
+      { q: base.q + inward, r: base.r + 1 },
+      { q: base.q, r: base.r - 1 },
+      { q: base.q, r: base.r + 1 },
+      { q: base.q - inward, r: base.r },
+    ];
+    const spawnCoordinate = spawnCoordinates.find(
+      (candidate) =>
+        isHexCoordinate(candidate.q, candidate.r) &&
+        !room.units.some((unit) => unit.q === candidate.q && unit.r === candidate.r) &&
+        !room.bases.some((item) => item.q === candidate.q && item.r === candidate.r),
     );
-    if (spawn === undefined) throw new Error("Area deployment penuh.");
+    if (!spawnCoordinate) throw new Error("Area deployment penuh.");
     player.budget -= 6;
     room.units.push({
       id: randomUUID(),
       ownerId: player.id,
-      name: "Recruit",
-      x,
-      y: spawn,
+      name: "Vanguard",
+      role: "vanguard",
+      q: spawnCoordinate.q,
+      r: spawnCoordinate.r,
       hp: 3,
       ap: 0,
       guarded: false,
@@ -270,12 +336,12 @@ export function applyRoomAction(room: GameRoom, action: RoomAction) {
     const ownedObjectives = room.objectives.filter((item) => item.ownerId === player.id).length;
     player.budget += 3 + ownedObjectives * 2;
     player.score += ownedObjectives;
-    for (const unit of room.units.filter((item) => item.ownerId === player.id)) {
+    const nextPlayer = room.players.find((item) => item.id !== player.id);
+    if (!nextPlayer) throw new Error("Menunggu pemain kedua.");
+    for (const unit of room.units.filter((item) => item.ownerId === nextPlayer.id)) {
       unit.ap = 2;
       unit.guarded = false;
     }
-    const nextPlayer = room.players.find((item) => item.id !== player.id);
-    if (!nextPlayer) throw new Error("Menunggu pemain kedua.");
     room.currentTurnPlayerId = nextPlayer.id;
     if (nextPlayer.side === 0) room.round += 1;
     addLog(
@@ -286,8 +352,4 @@ export function applyRoomAction(room: GameRoom, action: RoomAction) {
   }
 
   room.updatedAt = new Date().toISOString();
-}
-
-export function isCover(x: number, y: number) {
-  return coverAt.has(`${x},${y}`);
 }

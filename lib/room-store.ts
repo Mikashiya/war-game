@@ -1,7 +1,50 @@
 import { Prisma } from "@/generated/prisma/client";
-import type { GameRoom, Objective, Player, RoomAction, Unit } from "@/lib/game";
-import { applyRoomAction, createRoom } from "@/lib/game";
+import type {
+  Base,
+  GameRoom,
+  HexTile,
+  Objective,
+  Player,
+  RoomAction,
+  Unit,
+  UnitRole,
+} from "@/lib/game";
+import { applyRoomAction, createHexTiles, createRoom } from "@/lib/game";
+import { hexDistance } from "@/lib/game-rules";
 import { getPrismaClient } from "@/lib/prisma";
+
+type LegacyUnit = {
+  id: string;
+  ownerId: string;
+  name: string;
+  x: number;
+  y: number;
+  hp: number;
+  ap: number;
+  guarded: boolean;
+};
+
+type LegacyObjective = {
+  id: string;
+  x: number;
+  y: number;
+  ownerId: string | null;
+};
+
+type LegacyGameRoom = {
+  id: string;
+  name: string;
+  status: GameRoom["status"];
+  players: Player[];
+  units: LegacyUnit[];
+  objectives: LegacyObjective[];
+  currentTurnPlayerId: string | null;
+  round: number;
+  winnerId: string | null;
+  log: string[];
+  createdAt: string;
+  updatedAt: string;
+};
 
 function isJsonRecord(value: Prisma.JsonValue): value is Prisma.JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -24,8 +67,9 @@ function isUnit(value: Prisma.JsonValue): value is Unit {
     typeof value.id === "string" &&
     typeof value.ownerId === "string" &&
     typeof value.name === "string" &&
-    typeof value.x === "number" &&
-    typeof value.y === "number" &&
+    (value.role === "vanguard" || value.role === "ranger" || value.role === "sentinel") &&
+    typeof value.q === "number" &&
+    typeof value.r === "number" &&
     typeof value.hp === "number" &&
     typeof value.ap === "number" &&
     typeof value.guarded === "boolean"
@@ -36,15 +80,34 @@ function isObjective(value: Prisma.JsonValue): value is Objective {
   if (!isJsonRecord(value)) return false;
   return (
     typeof value.id === "string" &&
-    typeof value.x === "number" &&
-    typeof value.y === "number" &&
+    typeof value.q === "number" &&
+    typeof value.r === "number" &&
     (typeof value.ownerId === "string" || value.ownerId === null)
+  );
+}
+
+function isTile(value: Prisma.JsonValue): value is HexTile {
+  if (!isJsonRecord(value)) return false;
+  return (
+    typeof value.q === "number" &&
+    typeof value.r === "number" &&
+    (value.terrain === "plain" || value.terrain === "cover")
+  );
+}
+
+function isBase(value: Prisma.JsonValue): value is Base {
+  if (!isJsonRecord(value)) return false;
+  return (
+    (typeof value.ownerId === "string" || value.ownerId === null) &&
+    typeof value.q === "number" &&
+    typeof value.r === "number"
   );
 }
 
 function isGameRoom(state: Prisma.JsonValue): state is GameRoom {
   if (!isJsonRecord(state)) return false;
   return (
+    state.schemaVersion === 2 &&
     typeof state.id === "string" &&
     typeof state.name === "string" &&
     (state.status === "waiting" || state.status === "playing" || state.status === "finished") &&
@@ -54,6 +117,10 @@ function isGameRoom(state: Prisma.JsonValue): state is GameRoom {
     state.units.every(isUnit) &&
     Array.isArray(state.objectives) &&
     state.objectives.every(isObjective) &&
+    Array.isArray(state.tiles) &&
+    state.tiles.every(isTile) &&
+    Array.isArray(state.bases) &&
+    state.bases.every(isBase) &&
     (typeof state.currentTurnPlayerId === "string" || state.currentTurnPlayerId === null) &&
     typeof state.round === "number" &&
     (typeof state.winnerId === "string" || state.winnerId === null) &&
@@ -64,9 +131,124 @@ function isGameRoom(state: Prisma.JsonValue): state is GameRoom {
   );
 }
 
+function isLegacyUnit(value: Prisma.JsonValue): value is LegacyUnit {
+  if (!isJsonRecord(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    typeof value.ownerId === "string" &&
+    typeof value.name === "string" &&
+    typeof value.x === "number" &&
+    typeof value.y === "number" &&
+    typeof value.hp === "number" &&
+    typeof value.ap === "number" &&
+    typeof value.guarded === "boolean"
+  );
+}
+
+function isLegacyObjective(value: Prisma.JsonValue): value is LegacyObjective {
+  if (!isJsonRecord(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    typeof value.x === "number" &&
+    typeof value.y === "number" &&
+    (typeof value.ownerId === "string" || value.ownerId === null)
+  );
+}
+
+function isLegacyRoom(state: Prisma.JsonValue): state is LegacyGameRoom {
+  if (!isJsonRecord(state)) return false;
+  return (
+    typeof state.id === "string" &&
+    typeof state.name === "string" &&
+    (state.status === "waiting" || state.status === "playing" || state.status === "finished") &&
+    Array.isArray(state.players) &&
+    state.players.every(isPlayer) &&
+    Array.isArray(state.units) &&
+    state.units.every(isLegacyUnit) &&
+    Array.isArray(state.objectives) &&
+    state.objectives.every(isLegacyObjective) &&
+    (typeof state.currentTurnPlayerId === "string" || state.currentTurnPlayerId === null) &&
+    typeof state.round === "number" &&
+    (typeof state.winnerId === "string" || state.winnerId === null) &&
+    Array.isArray(state.log) &&
+    state.log.every((line) => typeof line === "string") &&
+    typeof state.createdAt === "string" &&
+    typeof state.updatedAt === "string"
+  );
+}
+
+const sectorCoordinates = [
+  [-1, -2],
+  [1, -2],
+  [-1, 2],
+  [1, 2],
+] as const;
+
+function inferRole(name: string): UnitRole {
+  const normalizedName = name.toLowerCase();
+  if (normalizedName.includes("ranger")) return "ranger";
+  if (normalizedName.includes("sentinel")) return "sentinel";
+  return "vanguard";
+}
+
+function migrateLegacyRoom(state: LegacyGameRoom): GameRoom {
+  const tiles = createHexTiles();
+  const bases: Base[] = [
+    { ownerId: state.players.find((player) => player.side === 0)?.id ?? null, q: -4, r: 0 },
+    { ownerId: state.players.find((player) => player.side === 1)?.id ?? null, q: 4, r: 0 },
+  ];
+  const occupied = new Set(bases.map((base) => `${base.q},${base.r}`));
+  const units: Unit[] = state.units.map((unit) => {
+    const preferred = {
+      q: Math.max(-3, Math.min(3, Math.round((unit.x - 3.5) * (6 / 7)))),
+      r: Math.max(-3, Math.min(3, Math.round((unit.y - 3.5) * (6 / 7)))),
+    };
+    const position = tiles
+      .filter((tile) => !occupied.has(`${tile.q},${tile.r}`))
+      .sort((a, b) => hexDistance(a, preferred) - hexDistance(b, preferred))[0];
+    if (!position) throw new Error("Tidak ada hex kosong untuk migrasi unit.");
+    occupied.add(`${position.q},${position.r}`);
+    return {
+      id: unit.id,
+      ownerId: unit.ownerId,
+      name: unit.name,
+      role: inferRole(unit.name),
+      q: position.q,
+      r: position.r,
+      hp: unit.hp,
+      ap: unit.ap,
+      guarded: unit.guarded,
+    };
+  });
+  const objectives: Objective[] = sectorCoordinates.map(([q, r], index) => ({
+    id: `sector-${index + 1}`,
+    q,
+    r,
+    ownerId: state.objectives[index]?.ownerId ?? null,
+  }));
+  return {
+    schemaVersion: 2,
+    id: state.id,
+    name: state.name,
+    status: state.status,
+    players: state.players,
+    units,
+    objectives,
+    tiles,
+    bases,
+    currentTurnPlayerId: state.currentTurnPlayerId,
+    round: state.round,
+    winnerId: state.winnerId,
+    log: ["Map diperbarui ke hex grid.", ...state.log].slice(0, 30),
+    createdAt: state.createdAt,
+    updatedAt: state.updatedAt,
+  };
+}
+
 function decodeRoom(state: Prisma.JsonValue): GameRoom {
-  if (!isGameRoom(state)) throw new Error("Data room di database tidak valid.");
-  return state;
+  if (isGameRoom(state)) return state;
+  if (isLegacyRoom(state)) return migrateLegacyRoom(state);
+  throw new Error("Data room di database tidak valid.");
 }
 
 function encodeRoom(room: GameRoom): Prisma.InputJsonValue {
