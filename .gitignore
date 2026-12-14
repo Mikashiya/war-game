@@ -20,6 +20,7 @@
 # production
 /build
 /data/rooms.json
+/generated/
 
 # misc
 .DS_Store

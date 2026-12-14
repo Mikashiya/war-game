@@ -1,0 +1,27 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model GameRoom {
+  id        String   @id
+  name      String
+  status    String
+  round     Int
+  state     Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, updatedAt])
+}
+
+model PlayerSession {
+  tokenHash String   @id
+  playerId  String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}

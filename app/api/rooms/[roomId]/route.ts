@@ -1,32 +1,42 @@
 import { updateRoom, getRoom } from "@/lib/room-store";
 import type { RoomAction } from "@/lib/game";
+import { resolvePlayerSession, setPlayerSessionCookie, type PlayerSession } from "@/lib/player-session";
 
-function isRoomAction(value: unknown): value is RoomAction {
-  if (!value || typeof value !== "object" || !("type" in value) || !("playerId" in value)) {
-    return false;
-  }
+function parseRoomAction(value: unknown, playerId: string): RoomAction | null {
+  if (!value || typeof value !== "object" || !("type" in value)) return null;
   const action = value as Record<string, unknown>;
-  if (typeof action.playerId !== "string" || !action.playerId.trim()) return false;
   switch (action.type) {
     case "join":
-      return typeof action.playerName === "string" && Boolean(action.playerName.trim());
+      return typeof action.playerName === "string" && action.playerName.trim()
+        ? { type: "join", playerId, playerName: action.playerName.trim().slice(0, 20) }
+        : null;
     case "move":
       return (
         typeof action.unitId === "string" &&
+        typeof action.x === "number" &&
+        typeof action.y === "number" &&
         Number.isInteger(action.x) &&
         Number.isInteger(action.y)
-      );
+      )
+        ? { type: "move", playerId, unitId: action.unitId, x: action.x, y: action.y }
+        : null;
     case "attack":
-      return typeof action.unitId === "string" && typeof action.targetId === "string";
+      return typeof action.unitId === "string" && typeof action.targetId === "string"
+        ? { type: "attack", playerId, unitId: action.unitId, targetId: action.targetId }
+        : null;
     case "capture":
-      return typeof action.unitId === "string" && typeof action.objectiveId === "string";
+      return typeof action.unitId === "string" && typeof action.objectiveId === "string"
+        ? { type: "capture", playerId, unitId: action.unitId, objectiveId: action.objectiveId }
+        : null;
     case "guard":
-      return typeof action.unitId === "string";
+      return typeof action.unitId === "string"
+        ? { type: "guard", playerId, unitId: action.unitId }
+        : null;
     case "recruit":
     case "end_turn":
-      return true;
+      return { type: action.type, playerId };
     default:
-      return false;
+      return null;
   }
 }
 
@@ -36,13 +46,15 @@ export async function GET(_request: Request, context: RouteContext<"/api/rooms/[
     const room = await getRoom(roomId);
     if (!room) return Response.json({ error: "Room tidak ditemukan." }, { status: 404 });
     return Response.json(room, { headers: { "Cache-Control": "no-store" } });
-  } catch {
+  } catch (error) {
+    console.error("Failed to read a game room.", error);
     return Response.json({ error: "Gagal membaca room." }, { status: 500 });
   }
 }
 
 export async function POST(request: Request, context: RouteContext<"/api/rooms/[roomId]">) {
   const { roomId } = await context.params;
+  let session: PlayerSession | undefined;
   let body: unknown;
   try {
     body = await request.json();
@@ -50,15 +62,23 @@ export async function POST(request: Request, context: RouteContext<"/api/rooms/[
     return Response.json({ error: "Format request tidak valid." }, { status: 400 });
   }
   try {
-    if (!isRoomAction(body)) {
+    session = await resolvePlayerSession(request.headers.get("cookie"));
+    const action = parseRoomAction(body, session.playerId);
+    if (!action) {
       return Response.json({ error: "Aksi tidak valid." }, { status: 400 });
     }
-    const room = await updateRoom(roomId, body);
-    return Response.json(room);
+    const room = await updateRoom(roomId, action);
+    return setPlayerSessionCookie(Response.json(room), session);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gagal memperbarui room.";
     const hasSystemCode = error !== null && typeof error === "object" && "code" in error;
-    const status = hasSystemCode ? 500 : message.includes("tidak ditemukan") ? 404 : 400;
-    return Response.json({ error: message }, { status });
+    if (hasSystemCode || message.startsWith("DATABASE_URL")) {
+      console.error("Failed to update a game room.", error);
+      const response = Response.json({ error: "Gagal memperbarui room." }, { status: 500 });
+      return session ? setPlayerSessionCookie(response, session) : response;
+    }
+    const status = message.includes("tidak ditemukan") ? 404 : 400;
+    const response = Response.json({ error: message }, { status });
+    return session ? setPlayerSessionCookie(response, session) : response;
   }
 }

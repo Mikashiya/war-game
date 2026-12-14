@@ -9,16 +9,6 @@ type RoomPreview = Pick<GameRoom, "id" | "name" | "status" | "players" | "round"
 const BOARD_SIZE = 8;
 const coverTiles = new Set(["3,1", "4,1", "3,3", "4,4", "3,6", "4,6"]);
 
-function getSavedIdentity() {
-  const savedId = window.localStorage.getItem("war-room-player-id");
-  const id = savedId ?? window.crypto.randomUUID();
-  window.localStorage.setItem("war-room-player-id", id);
-  return {
-    id,
-    name: window.localStorage.getItem("war-room-player-name") ?? "",
-  };
-}
-
 async function readResponse<T>(response: Response): Promise<T> {
   const body: unknown = await response.json();
   if (!response.ok) {
@@ -73,10 +63,24 @@ export default function GameClient() {
   }, []);
 
   useEffect(() => {
-    const initialRefresh = window.setTimeout(() => void refreshRooms(), 0);
+    let cancelled = false;
+    const controller = new AbortController();
+    void fetch("/api/session", { cache: "no-store", signal: controller.signal })
+      .then((response) => readResponse<{ playerId: string }>(response))
+      .then((identity) => {
+        if (cancelled) return;
+        setPlayerId(identity.playerId);
+        setPlayerName(window.localStorage.getItem("war-room-player-name") ?? "");
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setError(cause instanceof Error ? cause.message : "Gagal menyiapkan sesi pemain.");
+        }
+      });
     const interval = window.setInterval(() => void refreshRooms(), 4000);
     return () => {
-      window.clearTimeout(initialRefresh);
+      cancelled = true;
+      controller.abort();
       window.clearInterval(interval);
     };
   }, [refreshRooms]);
@@ -96,27 +100,24 @@ export default function GameClient() {
     return () => window.clearInterval(interval);
   }, [refreshRoom, room?.id]);
 
-  function persistIdentity() {
-    const identity = getSavedIdentity();
-    setPlayerId(identity.id);
+  function persistName() {
     const name = playerName.trim();
     if (!name) throw new Error("Isi nama komandan terlebih dahulu.");
     window.localStorage.setItem("war-room-player-name", name);
-    return { id: identity.id, name };
+    return name;
   }
 
   async function createRoom() {
     setBusy(true);
     setError("");
     try {
-      const identity = persistIdentity();
+      const name = persistName();
       const response = await fetch("/api/rooms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: roomName.trim() || "Operation Iron Dawn",
-          playerId: identity.id,
-          playerName: identity.name,
+          playerName: name,
         }),
       });
       const created = await readResponse<GameRoom>(response);
@@ -134,11 +135,11 @@ export default function GameClient() {
     setBusy(true);
     setError("");
     try {
-      const identity = persistIdentity();
+      const name = persistName();
       const response = await fetch(`/api/rooms/${id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "join", playerId: identity.id, playerName: identity.name }),
+        body: JSON.stringify({ type: "join", playerName: name }),
       });
       const joined = await readResponse<GameRoom>(response);
       setRoom(joined);
@@ -146,6 +147,20 @@ export default function GameClient() {
       await refreshRooms();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Gagal bergabung ke room.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openRoom(id: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/rooms/${id}`, { cache: "no-store" });
+      setRoom(await readResponse<GameRoom>(response));
+      setSelectedUnitId(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Gagal membuka room.");
     } finally {
       setBusy(false);
     }
@@ -159,7 +174,7 @@ export default function GameClient() {
       const response = await fetch(`/api/rooms/${room.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...action, playerId }),
+        body: JSON.stringify(action),
       });
       const updated = await readResponse<GameRoom>(response);
       setRoom(updated);
@@ -267,6 +282,7 @@ export default function GameClient() {
               </div>
             ) : rooms.map((item) => {
               const isWaiting = item.status === "waiting";
+              const isOwnRoom = item.players.some((player) => player.id === playerId);
               return (
                 <article className="room-card" key={item.id}>
                   <div className="room-card-icon">⌖</div>
@@ -283,10 +299,10 @@ export default function GameClient() {
                   </span>
                   <button
                     className="join-button"
-                    disabled={busy || !isWaiting || item.players.some((player) => player.id === playerId)}
-                    onClick={() => void joinRoom(item.id)}
+                    disabled={busy || !playerId || (!isWaiting && !isOwnRoom)}
+                    onClick={() => void (isOwnRoom ? openRoom(item.id) : joinRoom(item.id))}
                   >
-                    {item.players.some((player) => player.id === playerId) ? "YOUR ROOM" : "JOIN ROOM"}
+                    {isOwnRoom ? "RESUME ROOM" : "JOIN ROOM"}
                     <span>→</span>
                   </button>
                 </article>
@@ -321,7 +337,7 @@ export default function GameClient() {
             value={roomName}
             onChange={(event) => setRoomName(event.target.value)}
           />
-          <button className="primary-button" disabled={busy} onClick={() => void createRoom()}>
+          <button className="primary-button" disabled={busy || !playerId} onClick={() => void createRoom()}>
             {busy ? "DEPLOYING..." : "CREATE ROOM"} <span>↗</span>
           </button>
           <div className="create-note"><span>i</span> Your opponent can join instantly from the open operations list.</div>
