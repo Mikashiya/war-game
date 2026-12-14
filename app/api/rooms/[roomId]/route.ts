@@ -1,5 +1,5 @@
 import { updateRoom, getRoom } from "@/lib/room-store";
-import type { RoomAction } from "@/lib/game";
+import { getPlayerRoomView, type RoomAction } from "@/lib/game";
 import { resolvePlayerSession, setPlayerSessionCookie, type PlayerSession } from "@/lib/player-session";
 
 function parseRoomAction(value: unknown, playerId: string): RoomAction | null {
@@ -24,6 +24,10 @@ function parseRoomAction(value: unknown, playerId: string): RoomAction | null {
       return typeof action.unitId === "string" && typeof action.targetId === "string"
         ? { type: "attack", playerId, unitId: action.unitId, targetId: action.targetId }
         : null;
+    case "scout":
+      return typeof action.unitId === "string"
+        ? { type: "scout", playerId, unitId: action.unitId }
+        : null;
     case "capture":
       return typeof action.unitId === "string" && typeof action.objectiveId === "string"
         ? { type: "capture", playerId, unitId: action.unitId, objectiveId: action.objectiveId }
@@ -40,12 +44,17 @@ function parseRoomAction(value: unknown, playerId: string): RoomAction | null {
   }
 }
 
-export async function GET(_request: Request, context: RouteContext<"/api/rooms/[roomId]">) {
+export async function GET(request: Request, context: RouteContext<"/api/rooms/[roomId]">) {
   const { roomId } = await context.params;
+  const cookieHeader = request.headers.get("cookie");
   try {
     const room = await getRoom(roomId);
     if (!room) return Response.json({ error: "Room tidak ditemukan." }, { status: 404 });
-    return Response.json(room, { headers: { "Cache-Control": "no-store" } });
+    const session = await resolvePlayerSession(cookieHeader);
+    const playerView = getPlayerRoomView(room, session.playerId);
+    if (!playerView) return Response.json({ error: "Room tidak ditemukan." }, { status: 404 });
+    const response = Response.json(playerView, { headers: { "Cache-Control": "no-store" } });
+    return setPlayerSessionCookie(response, session);
   } catch (error) {
     console.error("Failed to read a game room.", error);
     return Response.json({ error: "Gagal membaca room." }, { status: 500 });
@@ -68,7 +77,9 @@ export async function POST(request: Request, context: RouteContext<"/api/rooms/[
       return Response.json({ error: "Aksi tidak valid." }, { status: 400 });
     }
     const room = await updateRoom(roomId, action);
-    return setPlayerSessionCookie(Response.json(room), session);
+    const playerView = getPlayerRoomView(room, session.playerId);
+    if (!playerView) return Response.json({ error: "Room tidak ditemukan." }, { status: 404 });
+    return setPlayerSessionCookie(Response.json(playerView), session);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gagal memperbarui room.";
     const hasSystemCode = error !== null && typeof error === "object" && "code" in error;

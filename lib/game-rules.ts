@@ -1,6 +1,7 @@
 export type UnitRole = "vanguard" | "ranger" | "sentinel";
 
-export const HEX_RADIUS = 4;
+export const HEX_RADIUS = 6;
+export const SCOUT_RADIUS = 2;
 const coverHexes = new Set(["-2,-2", "2,-2", "-2,2", "2,2", "0,-3", "0,3"]);
 
 export function hexDistance(
@@ -18,6 +19,10 @@ export function isHexCoordinate(q: number, r: number) {
 
 export function isCoverHex(q: number, r: number) {
   return coverHexes.has(`${q},${r}`);
+}
+
+export function hexLabel(q: number, r: number) {
+  return `${String.fromCharCode(65 + q + HEX_RADIUS)}${r + HEX_RADIUS + 1}`;
 }
 
 export function getMovementRange(role: UnitRole) {

@@ -2,10 +2,12 @@ import { Prisma } from "@/generated/prisma/client";
 import type {
   Base,
   GameRoom,
+  GameLogEntry,
   HexTile,
   Objective,
   Player,
   RoomAction,
+  ScoutOrder,
   Unit,
   UnitRole,
 } from "@/lib/game";
@@ -44,6 +46,11 @@ type LegacyGameRoom = {
   log: string[];
   createdAt: string;
   updatedAt: string;
+};
+
+type HexGameRoomV2 = Omit<GameRoom, "schemaVersion" | "scoutOrders" | "log"> & {
+  schemaVersion: 2;
+  log: string[];
 };
 
 function isJsonRecord(value: Prisma.JsonValue): value is Prisma.JsonObject {
@@ -104,7 +111,55 @@ function isBase(value: Prisma.JsonValue): value is Base {
   );
 }
 
+function isScoutOrder(value: Prisma.JsonValue): value is ScoutOrder {
+  if (!isJsonRecord(value)) return false;
+  return (
+    typeof value.ownerId === "string" &&
+    typeof value.unitId === "string" &&
+    typeof value.q === "number" &&
+    typeof value.r === "number" &&
+    typeof value.expiresOnPlayerId === "string"
+  );
+}
+
+function isGameLogEntry(value: Prisma.JsonValue): value is GameLogEntry {
+  if (!isJsonRecord(value)) return false;
+  return (
+    (typeof value.playerId === "string" || value.playerId === null) &&
+    typeof value.message === "string"
+  );
+}
+
 function isGameRoom(state: Prisma.JsonValue): state is GameRoom {
+  if (!isJsonRecord(state)) return false;
+  return (
+    state.schemaVersion === 3 &&
+    typeof state.id === "string" &&
+    typeof state.name === "string" &&
+    (state.status === "waiting" || state.status === "playing" || state.status === "finished") &&
+    Array.isArray(state.players) &&
+    state.players.every(isPlayer) &&
+    Array.isArray(state.units) &&
+    state.units.every(isUnit) &&
+    Array.isArray(state.objectives) &&
+    state.objectives.every(isObjective) &&
+    Array.isArray(state.tiles) &&
+    state.tiles.every(isTile) &&
+    Array.isArray(state.bases) &&
+    state.bases.every(isBase) &&
+    Array.isArray(state.scoutOrders) &&
+    state.scoutOrders.every(isScoutOrder) &&
+    (typeof state.currentTurnPlayerId === "string" || state.currentTurnPlayerId === null) &&
+    typeof state.round === "number" &&
+    (typeof state.winnerId === "string" || state.winnerId === null) &&
+    Array.isArray(state.log) &&
+    state.log.every(isGameLogEntry) &&
+    typeof state.createdAt === "string" &&
+    typeof state.updatedAt === "string"
+  );
+}
+
+function isHexGameRoomV2(state: Prisma.JsonValue): state is HexGameRoomV2 {
   if (!isJsonRecord(state)) return false;
   return (
     state.schemaVersion === 2 &&
@@ -194,8 +249,8 @@ function inferRole(name: string): UnitRole {
 function migrateLegacyRoom(state: LegacyGameRoom): GameRoom {
   const tiles = createHexTiles();
   const bases: Base[] = [
-    { ownerId: state.players.find((player) => player.side === 0)?.id ?? null, q: -4, r: 0 },
-    { ownerId: state.players.find((player) => player.side === 1)?.id ?? null, q: 4, r: 0 },
+    { ownerId: state.players.find((player) => player.side === 0)?.id ?? null, q: -6, r: 0 },
+    { ownerId: state.players.find((player) => player.side === 1)?.id ?? null, q: 6, r: 0 },
   ];
   const occupied = new Set(bases.map((base) => `${base.q},${base.r}`));
   const units: Unit[] = state.units.map((unit) => {
@@ -227,7 +282,7 @@ function migrateLegacyRoom(state: LegacyGameRoom): GameRoom {
     ownerId: state.objectives[index]?.ownerId ?? null,
   }));
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     id: state.id,
     name: state.name,
     status: state.status,
@@ -236,17 +291,33 @@ function migrateLegacyRoom(state: LegacyGameRoom): GameRoom {
     objectives,
     tiles,
     bases,
+    scoutOrders: [],
     currentTurnPlayerId: state.currentTurnPlayerId,
     round: state.round,
     winnerId: state.winnerId,
-    log: ["Map diperbarui ke hex grid.", ...state.log].slice(0, 30),
+    log: [{ playerId: null, message: "Peta operasi diperbarui ke command center." }],
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
   };
 }
 
+function migrateHexRoomV2(state: HexGameRoomV2): GameRoom {
+  return {
+    ...state,
+    schemaVersion: 3,
+    tiles: createHexTiles(),
+    bases: [
+      { ownerId: state.players.find((player) => player.side === 0)?.id ?? null, q: -6, r: 0 },
+      { ownerId: state.players.find((player) => player.side === 1)?.id ?? null, q: 6, r: 0 },
+    ],
+    scoutOrders: [],
+    log: [{ playerId: null, message: "Peta operasi diperbarui ke command center." }],
+  };
+}
+
 function decodeRoom(state: Prisma.JsonValue): GameRoom {
   if (isGameRoom(state)) return state;
+  if (isHexGameRoomV2(state)) return migrateHexRoomV2(state);
   if (isLegacyRoom(state)) return migrateLegacyRoom(state);
   throw new Error("Data room di database tidak valid.");
 }

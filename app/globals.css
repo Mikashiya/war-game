@@ -155,13 +155,15 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .guide-steps .guide-economy { grid-column: 1 / -1; }
 .board-frame { width: min(100%, 735px); margin: 15px auto 0; padding: 0 10px 12px; border: 1px solid #303a33; background: #101512; }
 .hex-board-frame { padding: 12px 12px 10px; }
-.hex-grid { position: relative; width: min(100%, 680px); aspect-ratio: 1.1135 / 1; margin: auto; }
-.hex-cell { position: absolute; width: 11.12%; height: 14.29%; padding: 0; display: grid; place-items: center; transform: translate(-50%, -50%); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); border: 0; background: #3a493e; cursor: crosshair; }
+.hex-grid { position: relative; width: min(100%, 680px); margin: auto; }
+.hex-cell { position: absolute; width: 7.7%; height: 10%; padding: 0; display: grid; place-items: center; transform: translate(-50%, -50%); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); border: 0; background: #3a493e; cursor: crosshair; }
 .hex-cell::before { content: ""; position: absolute; inset: 1px; clip-path: inherit; background: #202c24; }
 .hex-cell:nth-child(3n)::before { background: #1d2821; }
 .hex-cell:hover::before { background: #2a3a2d; }
 .hex-cell.terrain-cover::before { background: linear-gradient(135deg, #34402f, #202c24 72%); }
 .hex-cell.tile-base::before { background: #27322a; }
+.hex-cell.scout-zone::before { background: #24383a; }
+.hex-cell.scout-origin::before { background: #2b4748; }
 .hex-cell.board-inactive, .board-inactive .hex-cell { cursor: not-allowed; }
 .hex-cell > span { z-index: 1; }
 .hex-cell.cell-selected { filter: drop-shadow(0 0 5px rgb(194 232 106 / 85%)); }
@@ -171,6 +173,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .hex-cell .cover-mark { bottom: 13%; right: 14%; font-size: clamp(7px, 1vw, 12px); }
 .hex-cell .site-marker { top: 10%; left: 16%; font-size: clamp(10px, 1.4vw, 17px); }
 .hex-cell .site-label { top: 13%; right: 15%; font-size: clamp(5px, .58vw, 7px); }
+.hex-label { position: absolute; bottom: 12%; color: #98a597; font-family: var(--font-geist-mono), monospace; font-size: clamp(6px, .8vw, 9px); font-weight: 600; line-height: 1; }
+.hex-cell.scout-zone .hex-label { color: #a6d2d0; }
+.scout-signal { position: absolute; top: 15%; right: 15%; color: #a4d5d2; font-size: clamp(9px, 1.2vw, 14px); line-height: 1; }
 .base-marker { position: absolute; top: 16%; color: #d3ddc8; font-size: clamp(15px, 2.2vw, 26px); line-height: 1; text-shadow: 0 0 9px rgb(194 232 106 / 35%); }
 .hex-cell.red .base-marker { color: #f0a08a; }
 .base-label { position: absolute; bottom: 12%; color: #9ba993; font-family: var(--font-geist-mono), monospace; font-size: clamp(5px, .55vw, 7px); font-weight: 800; letter-spacing: .3px; }
@@ -181,6 +186,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .hex-cell .unit-initial { font-size: clamp(8px, 1.2vw, 15px); }
 .hex-cell .unit-health { min-width: 12px; height: 12px; font-size: 6px; }
 .legend-base { color: #d3ddc8; font-size: 14px; font-style: normal; line-height: 1; }
+.legend-scout { color: #8fc9c7; font-size: 13px; font-style: normal; line-height: 1; }
 .hex-board-frame .map-legend { flex-wrap: wrap; }
 .cover-mark { position: absolute; bottom: 3px; right: 4px; color: rgb(197 215 167 / 47%); font-size: clamp(8px, 1.15vw, 13px); line-height: 1; }
 .site-marker { position: absolute; top: 3px; left: 5px; z-index: 1; color: #c7d595; font-size: clamp(12px, 1.6vw, 19px); line-height: 1; text-shadow: 0 0 8px rgb(194 232 106 / 48%); }
@@ -201,18 +207,23 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .legend-unit.red { background: var(--red); }
 .legend-cover { color: #abbc92; font-size: 12px; font-style: normal; }
 .legend-site { color: var(--acid); font-size: 14px; font-style: normal; }
-.action-bar { min-height: 65px; margin-top: 13px; padding: 10px 11px; display: flex; align-items: center; justify-content: space-between; gap: 15px; border: 1px solid var(--line); background: #111714; }
+.action-bar { min-height: 65px; margin-top: 13px; padding: 10px 11px; display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; border: 1px solid var(--line); background: #111714; }
 .selected-info { min-width: 135px; display: flex; align-items: center; gap: 9px; }
 .unit-avatar { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid #50909a; background: #285d64; color: #d8f1ed; font-family: var(--font-geist-mono), monospace; font-size: 12px; }
 .unit-avatar.red { border-color: #aa6858; background: #65392f; }
 .selected-info div { display: flex; flex-direction: column; gap: 4px; }
 .selected-info strong { color: #e0e8df; font-size: 10px; }
 .selected-info div span, .selection-hint { color: #79847b; font-size: 8px; letter-spacing: .5px; }
-.action-buttons { display: flex; gap: 6px; }
+.command-console { flex: 1; min-width: 0; }
+.command-console-heading { margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.command-console-heading strong { color: #aeb8ae; font-size: 8px; letter-spacing: .8px; }
+.command-console-heading span { color: var(--acid); font-family: var(--font-geist-mono), monospace; font-size: 7px; }
+.action-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .action-button, .end-turn-button { height: 35px; padding: 0 10px; display: flex; align-items: center; gap: 6px; border: 1px solid #364139; background: #171e1a; color: #bac3b8; font-size: 8px; font-weight: 800; letter-spacing: .45px; cursor: pointer; }
 .action-button > span { color: var(--acid); font-size: 14px; }
 .action-button b { color: var(--acid); font-family: var(--font-geist-mono), monospace; font-size: 8px; }
 .action-button:hover:not(:disabled) { border-color: #71834e; color: var(--acid); }
+.action-button.command-active { border-color: var(--acid); background: rgb(194 232 106 / 12%); color: var(--acid); box-shadow: inset 0 0 0 1px rgb(194 232 106 / 25%); }
 .action-button:disabled, .end-turn-button:disabled { opacity: .37; cursor: not-allowed; }
 .end-turn-button { padding: 0 12px; border-color: #849a55; background: var(--acid); color: #172010; }
 .end-turn-button span { font-size: 13px; }
@@ -245,6 +256,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 .sector-diamond { color: #78847a; font-size: 15px; }
 .sector-diamond.blue { color: var(--blue); }
 .sector-diamond.red { color: var(--red); }
+.recon-row { min-height: 29px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid rgb(40 49 44 / 60%); color: #a9b5ad; font-family: var(--font-geist-mono), monospace; font-size: 8px; }
+.recon-row b { margin-left: auto; color: #8fc9c7; font-size: 7px; font-weight: 500; }
+.recon-empty { margin: 10px 0 0; color: #78847b; font-size: 8px; line-height: 1.5; }
 .log-section { margin-top: 17px; }
 .comms-log { max-height: 140px; overflow: auto; }
 .log-line { padding: 8px 0; display: flex; gap: 7px; border-bottom: 1px solid rgb(40 49 44 / 50%); color: #939c93; font-size: 8px; line-height: 1.4; }
@@ -297,6 +311,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   .battle-layout { grid-template-columns: minmax(0, 1fr) 245px; gap: 13px; }
   .game-shell { padding: 0 2%; }
   .action-bar { align-items: flex-start; flex-direction: column; }
+  .command-console { width: 100%; }
   .action-buttons { width: 100%; }
   .action-button, .end-turn-button { flex: 1; justify-content: center; padding: 0 6px; }
 }
@@ -341,6 +356,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
   .map-legend { flex-wrap: wrap; justify-content: flex-start; gap: 8px 13px; padding-top: 8px; font-size: 6px; }
   .action-buttons { flex-wrap: wrap; }
   .action-button, .end-turn-button { min-width: calc(50% - 4px); height: 37px; }
+  .action-bar { gap: 10px; }
+  .command-console-heading span { text-align: right; }
   .intel-panel { min-height: 0; }
   .waiting-screen { min-height: 420px; margin: 32px auto; padding: 35px 20px; }
   .waiting-screen h1 { font-size: 27px; }

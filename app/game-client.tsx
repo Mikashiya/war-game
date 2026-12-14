@@ -5,8 +5,10 @@ import Link from "next/link";
 import type { GameRoom, Player, Unit } from "@/lib/game";
 import {
   HEX_RADIUS,
+  SCOUT_RADIUS,
   getAttackRange,
   getMovementRange,
+  hexLabel,
   hexDistance,
   isCoverHex,
   type UnitRole,
@@ -37,6 +39,7 @@ export default function GameClient() {
   const [playerName, setPlayerName] = useState("");
   const [roomName, setRoomName] = useState("");
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [pendingCommand, setPendingCommand] = useState<"move" | "attack" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
@@ -128,6 +131,8 @@ export default function GameClient() {
       });
       const created = await readResponse<GameRoom>(response);
       setRoom(created);
+      setSelectedUnitId(null);
+      setPendingCommand(null);
       setRoomName("");
       await refreshRooms();
     } catch (cause) {
@@ -150,6 +155,7 @@ export default function GameClient() {
       const joined = await readResponse<GameRoom>(response);
       setRoom(joined);
       setSelectedUnitId(null);
+      setPendingCommand(null);
       await refreshRooms();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Gagal bergabung ke room.");
@@ -165,6 +171,7 @@ export default function GameClient() {
       const response = await fetch(`/api/rooms/${id}`, { cache: "no-store" });
       setRoom(await readResponse<GameRoom>(response));
       setSelectedUnitId(null);
+      setPendingCommand(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Gagal membuka room.");
     } finally {
@@ -184,6 +191,7 @@ export default function GameClient() {
       });
       const updated = await readResponse<GameRoom>(response);
       setRoom(updated);
+      setPendingCommand(null);
       if (action.type === "end_turn") setSelectedUnitId(null);
       await refreshRooms();
     } catch (cause) {
@@ -196,21 +204,23 @@ export default function GameClient() {
   function handleCellClick(q: number, r: number) {
     if (!room || !isMyTurn || busy) return;
     const occupant = room.units.find((unit) => unit.q === q && unit.r === r);
-    if (!selectedUnit) {
-      if (occupant?.ownerId === playerId) setSelectedUnitId(occupant.id);
-      return;
-    }
     if (occupant?.ownerId === playerId) {
       setSelectedUnitId(occupant.id);
+      setPendingCommand(null);
       return;
     }
-    if (selectedUnit.ap < 1) return;
-    if (occupant) {
-      if (hexDistance(selectedUnit, occupant) <= getAttackRange(selectedUnit.role)) {
+    if (!selectedUnit || selectedUnit.ap < 1) return;
+    if (pendingCommand === "attack") {
+      if (
+        occupant &&
+        hexDistance(selectedUnit, occupant) <= getAttackRange(selectedUnit.role)
+      ) {
         void sendAction({ type: "attack", unitId: selectedUnit.id, targetId: occupant.id });
       }
       return;
     }
+    if (pendingCommand !== "move") return;
+    if (occupant) return;
     if (room.bases.some((base) => base.q === q && base.r === r)) return;
     if (hexDistance(selectedUnit, { q, r }) <= getMovementRange(selectedUnit.role)) {
       void sendAction({ type: "move", unitId: selectedUnit.id, q, r });
@@ -220,6 +230,7 @@ export default function GameClient() {
   function leaveRoom() {
     setRoom(null);
     setSelectedUnitId(null);
+    setPendingCommand(null);
     setError("");
     void refreshRooms();
   }
@@ -241,6 +252,8 @@ export default function GameClient() {
           error={error}
           onCellClick={handleCellClick}
           onAction={sendAction}
+          pendingCommand={pendingCommand}
+          onSelectCommand={setPendingCommand}
           onLeave={leaveRoom}
           onOpenGuide={() => setShowGuide(true)}
         />
@@ -274,7 +287,7 @@ export default function GameClient() {
         </div>
         <div className="hero-stats">
           <div><strong>02</strong><span>COMMANDERS</span></div>
-          <div><strong>61</strong><span>HEX TILES</span></div>
+          <div><strong>127</strong><span>HEX TILES</span></div>
           <div><strong>LIVE</strong><span>ROOM SYNC</span></div>
         </div>
       </section>
@@ -383,8 +396,10 @@ function GameView({
   captureTarget,
   busy,
   error,
+  pendingCommand,
   onCellClick,
   onAction,
+  onSelectCommand,
   onLeave,
   onOpenGuide,
 }: {
@@ -399,14 +414,19 @@ function GameView({
   captureTarget: GameRoom["objectives"][number] | null;
   busy: boolean;
   error: string;
+  pendingCommand: "move" | "attack" | null;
   onCellClick: (q: number, r: number) => void;
   onAction: (action: Record<string, string | number>) => void;
+  onSelectCommand: (command: "move" | "attack" | null) => void;
   onLeave: () => void;
   onOpenGuide: () => void;
 }) {
   const enemy = room.players.find((player) => player.id !== currentPlayer?.id);
   const ownUnits = room.units.filter((unit) => unit.ownerId === currentPlayer?.id);
   const enemyUnits = room.units.filter((unit) => unit.ownerId === enemy?.id);
+  const activeScouts = room.scoutOrders.filter((order) => order.ownerId === playerId);
+  const hexWidthSpan = 2 * Math.sqrt(3) * HEX_RADIUS + Math.sqrt(3);
+  const hexHeightSpan = 3 * HEX_RADIUS + 2;
   const turnLabel =
     room.status === "finished"
       ? "OPERASI SELESAI"
@@ -423,17 +443,23 @@ function GameView({
         : !isMyTurn
           ? `Tunggu ${activePlayer?.name ?? "lawan"} menyelesaikan gilirannya.`
           : selectedUnit
-            ? selectedUnit.ap > 0
-                ? `Hijau: gerak maks. ${getMovementRange(selectedUnit.role)} hex. Merah: serang maks. ${getAttackRange(selectedUnit.role)} hex.`
+            ? pendingCommand === "move"
+              ? `Pilih hex tujuan · jarak gerak maks. ${getMovementRange(selectedUnit.role)}.`
+              : pendingCommand === "attack"
+                ? `Pilih kontak merah · jangkauan serang ${getAttackRange(selectedUnit.role)} hex.`
+                : selectedUnit.ap > 0
+                  ? "Pilih perintah di panel komando untuk memberi instruksi."
               : `${selectedUnit.name} kehabisan AP. Pilih unit lain atau akhiri giliran.`
-            : "Klik salah satu unitmu untuk memilih dan memberi perintah.";
+            : "Pilih batalionmu, lalu keluarkan perintah dari panel komando.";
   const selectionHint = !isMyTurn
     ? "PERINTAH TERSEDIA SAAT GILIRANMU"
     : selectedUnit
-      ? selectedUnit.ap > 0
-        ? "PILIH PETAK HIJAU / TARGET MERAH"
+      ? pendingCommand
+        ? pendingCommand === "move" ? "PILIH HEX TUJUAN" : "PILIH KONTAK YANG TERLIHAT"
+        : selectedUnit.ap > 0
+          ? "PILIH PERINTAH DARI PANEL KOMANDO"
         : "UNIT INI KEHABISAN AP"
-      : "KLIK UNITMU UNTUK MEMILIH";
+      : "PILIH BATALION UNTUK MEMBERI PERINTAH";
 
   return (
     <main className="game-shell">
@@ -462,7 +488,7 @@ function GameView({
           <section className="battle-main">
             <div className="battle-heading">
               <div>
-                <span className="eyebrow">TACTICAL MAP / SECTOR 07</span>
+                <span className="eyebrow">COMMAND CENTER / FIELD OPERATIONS</span>
                 <h1>OPERATION <em>{room.name}</em></h1>
               </div>
               <div className="round-card"><span>ROUND</span><strong>{String(room.round).padStart(2, "0")}</strong><small>OF 12</small></div>
@@ -475,26 +501,39 @@ function GameView({
               <summary>
                 <span className="guide-mark">?</span>
                 <strong>PANDUAN CEPAT</strong>
-                <span className="guide-summary">Cara memilih, bergerak, dan menyerang</span>
+                <span className="guide-summary">Pilih batalion, tetapkan perintah, pantau kontak</span>
                 <span className="guide-toggle">⌄</span>
               </summary>
               <div className="guide-steps">
-                <div><b>01</b><p><strong>Pilih unitmu</strong><span>Klik token pasukanmu di peta. Setiap unit punya 2 AP per giliran.</span></p></div>
-                <div><b>02</b><p><strong>Bergerak</strong><span>Klik hex kosong berbingkai hijau. Jarak gerak tergantung role; biaya: 1 AP.</span></p></div>
-                <div><b>03</b><p><strong>Menyerang</strong><span>Klik unit lawan berbingkai merah. Ranger punya jarak 3; cover mengurangi damage.</span></p></div>
+                <div><b>01</b><p><strong>Pilih & perintah</strong><span>Pilih batalion, tekan MOVE atau ATTACK, lalu klik koordinat hex tujuan.</span></p></div>
+                <div><b>02</b><p><strong>Reconnaissance</strong><span>Ranger dapat SCOUT radius 2 dari posisinya. Kontak lawan tersembunyi di luar area intai.</span></p></div>
+                <div><b>03</b><p><strong>Kontak & serang</strong><span>Serang hanya pion lawan yang terlihat. Perintah memakai AP sesuai kemampuan unit.</span></p></div>
                 <div><b>04</b><p><strong>Kuasai & bertahan</strong><span>Dekati ◇ lalu tekan CAPTURE. GUARD Sentinel memberi perlindungan lebih kuat.</span></p></div>
                 <div className="guide-economy"><b>HQ</b><p><strong>Base & ekonomi</strong><span>Base ditandai ⌂. RECRUIT: 6 budget, muncul di sekitar base. END TURN memberi income dan skor sektor.</span></p></div>
               </div>
             </details>
             <div className="board-frame hex-board-frame">
-              <div className={`hex-grid ${isMyTurn ? "" : "board-inactive"}`} role="grid" aria-label="Hexagonal battlefield">
+              <div
+                className={`hex-grid ${isMyTurn ? "" : "board-inactive"}`}
+                style={{ aspectRatio: `${hexWidthSpan} / ${hexHeightSpan}` }}
+                role="grid"
+                aria-label="Hexagonal command map with hidden enemy contacts"
+              >
                 {room.tiles.map((tile) => {
                   const unit = room.units.find((item) => item.q === tile.q && item.r === tile.r);
                   const site = room.objectives.find((item) => item.q === tile.q && item.r === tile.r);
                   const base = room.bases.find((item) => item.q === tile.q && item.r === tile.r);
                   const isCover = tile.terrain === "cover" || isCoverHex(tile.q, tile.r);
+                  const cellLabel = hexLabel(tile.q, tile.r);
+                  const inScoutZone = activeScouts.some(
+                    (order) => hexDistance(order, tile) <= SCOUT_RADIUS,
+                  );
+                  const isScoutOrigin = activeScouts.some(
+                    (order) => order.q === tile.q && order.r === tile.r,
+                  );
                   const distance = selectedUnit ? hexDistance(selectedUnit, tile) : 0;
                   const canMove = Boolean(
+                    pendingCommand === "move" &&
                     selectedUnit &&
                     selectedUnit.ap > 0 &&
                     !unit &&
@@ -503,6 +542,7 @@ function GameView({
                     distance <= getMovementRange(selectedUnit.role),
                   );
                   const canAttack = Boolean(
+                    pendingCommand === "attack" &&
                     selectedUnit &&
                     selectedUnit.ap > 0 &&
                     unit &&
@@ -516,29 +556,29 @@ function GameView({
                   const baseOwner = room.players.find((player) => player.id === base?.ownerId);
                   const xFactor = Math.sqrt(3) * (tile.q + tile.r / 2);
                   const yFactor = 1.5 * tile.r;
-                  const hexWidthSpan = 2 * Math.sqrt(3) * HEX_RADIUS + Math.sqrt(3);
-                  const hexHeightSpan = 3 * HEX_RADIUS + 2;
                   const cellTitle = unit
                     ? unit.ownerId === playerId
-                      ? `${unit.name} / ${unit.role}: ${unit.hp} HP, ${unit.ap} AP. Klik untuk memilih.`
+                      ? `${cellLabel} · ${unit.name} / ${unit.role}: ${unit.hp} HP, ${unit.ap} AP.`
                       : canAttack
-                        ? `Serang ${unit.name} · ${getAttackRange(selectedUnit?.role ?? "vanguard")} hex`
-                        : `Lawan: ${unit.name}`
+                        ? `${cellLabel} · Serang kontak ${unit.name}`
+                        : `${cellLabel} · Kontak lawan terlihat`
                     : base
-                      ? `Base ${baseOwner?.name ?? "lawan"} · area rekrutmen`
+                      ? `${cellLabel} · Base ${baseOwner?.name ?? "lawan"} · area rekrutmen`
                       : canMove
-                        ? `Gerak ${distance} hex · 1 AP`
+                        ? `${cellLabel} · Gerak ${distance} hex · 1 AP`
                         : site
-                          ? "Sektor strategis · dekati lalu tekan CAPTURE"
+                          ? `${cellLabel} · Sektor strategis · dekati lalu tekan CAPTURE`
                           : isCover
-                            ? "Cover · mengurangi damage masuk 1"
-                            : "";
+                            ? `${cellLabel} · Cover · mengurangi damage masuk 1`
+                            : `${cellLabel} · axial (${tile.q}, ${tile.r})`;
                   return (
                     <button
                       key={`${tile.q},${tile.r}`}
                       className={[
                         "hex-cell",
                         tile.terrain === "cover" ? "terrain-cover" : "",
+                        inScoutZone ? "scout-zone" : "",
+                        isScoutOrigin ? "scout-origin" : "",
                         selected ? "cell-selected" : "",
                         canMove ? "cell-move-range" : "",
                         canAttack ? "cell-attack-range" : "",
@@ -549,11 +589,13 @@ function GameView({
                         top: `${((yFactor + hexHeightSpan / 2) / hexHeightSpan) * 100}%`,
                       }}
                       role="gridcell"
-                      aria-label={`Hex q${tile.q} r${tile.r}${unit ? `, ${unit.name}` : ""}${site ? ", sektor" : ""}${base ? ", base" : ""}${isCover ? ", cover" : ""}`}
+                      aria-label={`${cellLabel}, axial ${tile.q} ${tile.r}${unit ? `, ${unit.ownerId === playerId ? unit.name : "kontak lawan"}` : ""}${site ? ", sektor" : ""}${base ? ", base" : ""}${isCover ? ", cover" : ""}`}
                       title={cellTitle}
                       onClick={() => onCellClick(tile.q, tile.r)}
                     >
+                      <span className="hex-label">{cellLabel}</span>
                       {isCover && <span className="cover-mark">▧</span>}
+                      {isScoutOrigin && <span className="scout-signal" aria-hidden="true">⌖</span>}
                       {base && <span className="base-marker">⌂</span>}
                       {base && <span className="base-label">BASE</span>}
                       {site && <span className={`site-marker ${siteOwner ? `owned-${playerColor(siteOwner)}` : ""}`}>◇</span>}
@@ -570,8 +612,9 @@ function GameView({
               </div>
               <div className="map-legend">
                 <span><i className={`legend-unit ${playerColor(currentPlayer)}`} /> PASUKANMU</span>
-                <span><i className={`legend-unit ${playerColor(enemy)}`} /> LAWAN</span>
+                <span><i className={`legend-unit ${playerColor(enemy)}`} /> KONTAK TERLIHAT</span>
                 <span><i className="legend-base">⌂</i> BASE</span>
+                <span><i className="legend-scout">⌖</i> AREA SCOUT · RADIUS 2</span>
                 <span><i className="legend-cover">▧</i> COVER · −1 DAMAGE</span>
                 <span><i className="legend-site">◇</i> SEKTOR</span>
               </div>
@@ -585,19 +628,42 @@ function GameView({
                   </>
                 ) : <span className="selection-hint">{selectionHint}</span>}
               </div>
-              <div className="action-buttons">
-                <button className="action-button" disabled={!isMyTurn || busy || !captureTarget || !selectedUnit?.ap} onClick={() => selectedUnit && captureTarget && onAction({ type: "capture", unitId: selectedUnit.id, objectiveId: captureTarget.id })}>
-                  <span>◇</span> CAPTURE
-                </button>
-                <button className="action-button" disabled={!isMyTurn || busy || !selectedUnit?.ap} onClick={() => selectedUnit && onAction({ type: "guard", unitId: selectedUnit.id })}>
-                  <span>⬡</span> GUARD
-                </button>
-                <button className="action-button recruit-button" disabled={!isMyTurn || busy || (currentPlayer?.budget ?? 0) < 6} onClick={() => onAction({ type: "recruit" })}>
-                  <span>＋</span> RECRUIT <b>6</b>
-                </button>
-                <button className="end-turn-button" disabled={!isMyTurn || busy || room.status === "finished"} onClick={() => onAction({ type: "end_turn" })}>
-                  END TURN <span>→</span>
-                </button>
+              <div className="command-console">
+                <div className="command-console-heading">
+                  <strong>ISSUE FIELD ORDER</strong>
+                  <span>{pendingCommand ? `SELECT ${pendingCommand === "move" ? "DESTINATION" : "VISIBLE CONTACT"}` : "READY FOR ORDERS"}</span>
+                </div>
+                <div className="action-buttons">
+                  <button
+                    className={`action-button ${pendingCommand === "move" ? "command-active" : ""}`}
+                    disabled={!isMyTurn || busy || !selectedUnit?.ap}
+                    onClick={() => onSelectCommand(pendingCommand === "move" ? null : "move")}
+                  >
+                    <span>↗</span> MOVE <b>1 AP</b>
+                  </button>
+                  <button
+                    className={`action-button ${pendingCommand === "attack" ? "command-active" : ""}`}
+                    disabled={!isMyTurn || busy || !selectedUnit?.ap}
+                    onClick={() => onSelectCommand(pendingCommand === "attack" ? null : "attack")}
+                  >
+                    <span>⊕</span> ATTACK <b>1 AP</b>
+                  </button>
+                  <button className="action-button" disabled={!isMyTurn || busy || !captureTarget || !selectedUnit?.ap} onClick={() => selectedUnit && captureTarget && onAction({ type: "capture", unitId: selectedUnit.id, objectiveId: captureTarget.id })}>
+                    <span>◇</span> CAPTURE <b>1 AP</b>
+                  </button>
+                  <button className="action-button" disabled={!isMyTurn || busy || !selectedUnit?.ap} onClick={() => selectedUnit && onAction({ type: "guard", unitId: selectedUnit.id })}>
+                    <span>⬡</span> GUARD <b>1 AP</b>
+                  </button>
+                  <button className="action-button" title="Ranger memindai radius 2 di sekitar posisinya" disabled={!isMyTurn || busy || selectedUnit?.role !== "ranger" || !selectedUnit.ap} onClick={() => selectedUnit && onAction({ type: "scout", unitId: selectedUnit.id })}>
+                    <span>⌖</span> SCOUT <b>1 AP</b>
+                  </button>
+                  <button className="action-button recruit-button" disabled={!isMyTurn || busy || (currentPlayer?.budget ?? 0) < 6} onClick={() => onAction({ type: "recruit" })}>
+                    <span>＋</span> DEPLOY <b>6 ₡</b>
+                  </button>
+                  <button className="end-turn-button" disabled={!isMyTurn || busy || room.status === "finished"} onClick={() => onAction({ type: "end_turn" })}>
+                    END TURN <span>→</span>
+                  </button>
+                </div>
               </div>
             </div>
             {error && <div className="toast error-toast game-error" role="alert">{error}</div>}
@@ -608,17 +674,27 @@ function GameView({
             <article className="commander-card">
               <div className={`commander-avatar ${playerColor(currentPlayer)}`}>{currentPlayer?.name.slice(0, 1).toUpperCase() ?? "?"}</div>
               <div className="commander-name"><span>YOUR COMMAND</span><strong>{currentPlayer?.name ?? "Commander"}</strong></div>
-              <div className="commander-side blue-text">01</div>
+              <div className={`commander-side ${playerColor(currentPlayer)}-text`}>{String((currentPlayer?.side ?? 0) + 1).padStart(2, "0")}</div>
               <div className="commander-metrics"><span><b>{currentPlayer?.score ?? 0}</b> SCORE</span><span><b>{currentPlayer?.budget ?? 0}</b> BUDGET</span><span><b>{ownUnits.length}</b> UNITS</span></div>
               <div className="score-track"><i style={{ width: `${Math.min(100, (currentPlayer?.score ?? 0) * 10)}%` }} /></div>
             </article>
             <article className="commander-card enemy-card">
               <div className={`commander-avatar ${playerColor(enemy)}`}>{enemy?.name.slice(0, 1).toUpperCase() ?? "?"}</div>
               <div className="commander-name"><span>OPPOSING COMMAND</span><strong>{enemy?.name ?? "Awaiting player"}</strong></div>
-              <div className="commander-side red-text">02</div>
-              <div className="commander-metrics"><span><b>{enemy?.score ?? 0}</b> SCORE</span><span><b>{enemy?.budget ?? 0}</b> BUDGET</span><span><b>{enemyUnits.length}</b> UNITS</span></div>
+              <div className={`commander-side ${playerColor(enemy)}-text`}>{String((enemy?.side ?? 1) + 1).padStart(2, "0")}</div>
+              <div className="commander-metrics"><span><b>{enemy?.score ?? 0}</b> SCORE</span><span><b>{enemy?.budget ?? 0}</b> BUDGET</span><span><b>{enemyUnits.length}</b> CONTACTS</span></div>
               <div className="score-track red-track"><i style={{ width: `${Math.min(100, (enemy?.score ?? 0) * 10)}%` }} /></div>
             </article>
+            <div className="intel-section">
+              <div className="intel-section-title">RECON SCREEN <span>{activeScouts.length} ACTIVE</span></div>
+              {activeScouts.length ? activeScouts.map((order) => (
+                <div className="recon-row" key={order.unitId}>
+                  <span className="legend-scout">⌖</span>
+                  <span>{room.units.find((unit) => unit.id === order.unitId)?.name ?? "RANGER"} · {hexLabel(order.q, order.r)}</span>
+                  <b>R{SCOUT_RADIUS}</b>
+                </div>
+              )) : <p className="recon-empty">No active scan. Enemy formations are unconfirmed.</p>}
+            </div>
             <div className="intel-section">
               <div className="intel-section-title">SECTOR CONTROL <span>{ownedSites}/4</span></div>
               <div className="sector-list">
@@ -631,7 +707,7 @@ function GameView({
             <div className="intel-section log-section">
               <div className="intel-section-title">COMMS LOG <span>RECENT</span></div>
               <div className="comms-log">
-                {room.log.slice(0, 7).map((line, index) => <div className="log-line" key={`${line}-${index}`}><i />{line}</div>)}
+                {room.log.slice(0, 7).map((entry, index) => <div className="log-line" key={`${entry.message}-${index}`}><i />{entry.message}</div>)}
               </div>
             </div>
             {room.status === "finished" && (
@@ -641,7 +717,7 @@ function GameView({
                 <span>{room.players.find((player) => player.id === room.winnerId)?.name} secured the operation.</span>
               </div>
             )}
-            <div className="economy-tip"><span>↗</span><div><b>FIELD INTEL</b><p>Capture sectors to gain +2 budget and +1 score at the end of your turn.</p></div></div>
+            <div className="economy-tip"><span>↗</span><div><b>COMMAND BRIEF</b><p>Enemy markers only appear inside an active Ranger scan. No contact on the map does not mean the area is clear.</p></div></div>
           </aside>
         </div>
       )}
@@ -689,8 +765,12 @@ function GameGuideModal({ onClose }: { onClose: () => void }) {
             </div>
           </section>
           <section className="guide-modal-section">
-            <h3>Hex, perintah & AP</h3>
-            <p>Peta radius 4 berisi 61 hex. Jarak mengikuti langkah hex terpendek. Pilih unitmu, lalu gunakan petak hijau untuk bergerak atau target merah untuk menyerang. Setiap unit mendapat <strong>2 AP</strong> per giliran; gerak, serang, CAPTURE, dan GUARD masing-masing memakai 1 AP.</p>
+            <h3>Command center & perintah</h3>
+            <p>Peta radius 6 berisi 127 hex dengan label koordinat (mis. L5). Pilih batalion, pilih MOVE atau ATTACK di panel komando, lalu klik hex tujuan/kontak. Setiap unit mendapat <strong>2 AP</strong> per giliran; gerak, serang, CAPTURE, GUARD, dan SCOUT memakai 1 AP.</p>
+          </section>
+          <section className="guide-modal-section">
+            <h3>Fog of war & reconnaissance</h3>
+            <p>Formasi lawan tersembunyi secara default. Pilih Ranger dan tekan SCOUT untuk membuka radius 2 di sekitar posisinya. Area bertahan terlihat sampai giliran lawan selesai; kontak lawan disembunyikan lagi saat keluar area, tanpa penanda posisi terakhir.</p>
           </section>
           <section className="guide-modal-section guide-modal-grid">
             <div><h3>Cover & pertahanan</h3><p>Cover mengurangi 1 damage. GUARD mengurangi damage masuk berikutnya (Sentinel: 2), lalu perlindungan habis.</p></div>
